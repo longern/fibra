@@ -2,10 +2,11 @@ import {wgsl,vertex,fragment,caster} from './shader.js'
 import {makeLights,shadowSize,layers,floorY,powers,floorSize} from './studio.js'
 import {PerspectiveCamera} from 'three'
 import {cutSleeves,stitchCoordinates} from './sleeve.js'
+import {poreGrid} from './pores.js'
 const camera=new PerspectiveCamera(24,1,.1,80)
 let canvas=document.querySelector('canvas')
 const size=()=>[canvas.width,canvas.height]
-function data(file,proxy){
+function data(file,proxy,pores){
  const [a,i,b,j]=new Uint32Array(file,0,4)
  const v=new Float32Array((a+4)*13),idx=new Uint32Array(i+6)
  v.set(new Float32Array(file,16,a*13))
@@ -16,9 +17,9 @@ function data(file,proxy){
  }
  idx.set([a,a+1,a+2,a+1,a+2,a+3],i)
  const sleeves=cutSleeves(v.subarray(0,a*13),idx,j)
- return [v,idx,idx.length,b,j,new Uint32Array(proxy),sleeves]
+ return [v,idx,idx.length,b,j,new Uint32Array(proxy),sleeves,poreGrid(pores)]
 }
-async function gpu([vertices,indices,count,,,proxy,stitches],lost){
+async function gpu([vertices,indices,count,,,proxy,stitches,pores],lost){
  const adapter=await navigator.gpu?.requestAdapter()
  if(!adapter)throw Error('WebGPU unavailable')
  const device=await adapter.requestDevice()
@@ -58,11 +59,14 @@ async function gpu([vertices,indices,count,,,proxy,stitches],lost){
  const vb=buffer(vertices,GPUBufferUsage.VERTEX),ib=buffer(indices,GPUBufferUsage.INDEX),ub=buffer(new Float32Array(32),GPUBufferUsage.UNIFORM)
  const lightEntry={binding:1,resource:{buffer:lamps}}
  const floorMap=device.createTexture({format:'rgba8unorm',size:[floorSize,floorSize*2],usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST})
+ const poreMap=device.createTexture({format:'rgba16uint',size:[pores.width,pores.height],
+  usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST})
+ device.queue.writeTexture({texture:poreMap},pores.pixels,{bytesPerRow:8*pores.width},[pores.width,pores.height])
  const linear=device.createSampler({minFilter:'linear',magFilter:'linear'})
  const shadowGroup=device.createBindGroup({layout:shadowPipeline.getBindGroupLayout(0),entries:[lightEntry]})
  const sceneGroup=device.createBindGroup({layout:scene.getBindGroupLayout(0),entries:[
   {binding:0,resource:{buffer:ub}},lightEntry,{binding:2,resource:shadows.createView()},{binding:3,resource:sampler},
-  {binding:4,resource:floorMap.createView()},{binding:5,resource:linear}
+  {binding:4,resource:floorMap.createView()},{binding:5,resource:linear},{binding:6,resource:poreMap.createView()}
  ]})
  let depth,color,dirty=true
  return (values,update,ground)=>{
@@ -101,7 +105,7 @@ async function gpu([vertices,indices,count,,,proxy,stitches],lost){
   device.queue.submit([cmd.finish()])
  }
 }
-function webgl([vertices,indices,count,,,proxy,stitches]){
+function webgl([vertices,indices,count,,,proxy,stitches,pores]){
  const gl=canvas.getContext('webgl2',{antialias:true,preserveDrawingBuffer:true})
  function compile(vs,fs){
   const program=gl.createProgram()
@@ -148,6 +152,13 @@ function webgl([vertices,indices,count,,,proxy,stitches]){
  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR)
  gl.useProgram(program)
  gl.uniform1i(gl.getUniformLocation(program,'floorMap'),1)
+ gl.activeTexture(gl.TEXTURE2)
+ gl.bindTexture(gl.TEXTURE_2D,gl.createTexture())
+ gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA16UI,pores.width,pores.height,0,gl.RGBA_INTEGER,gl.UNSIGNED_SHORT,pores.pixels)
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST)
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST)
+ gl.uniform1i(gl.getUniformLocation(program,'poreMap'),2)
+ gl.activeTexture(gl.TEXTURE1)
  const [m,...loc]=['m','eye','color','params','power'].map(k=>gl.getUniformLocation(program,k))
  let dirty=true
  return (values,update,ground)=>{
@@ -177,7 +188,7 @@ function webgl([vertices,indices,count,,,proxy,stitches]){
  }
 }
 export async function setup(){
- const mesh=data(...await Promise.all(['form','caster'].map(async name=>{
+ const mesh=data(...await Promise.all(['form','caster','pores'].map(async name=>{
   const response=await fetch('./'+name+'.bin?v=9')
   if(!response.ok)throw Error('Mesh unavailable: '+name)
   return response.arrayBuffer()
@@ -236,7 +247,9 @@ export async function setup(){
   camera.setViewOffset(w,h,-panX*d,-panY*d,w,h)
   camera.position.set(cx+distance*Math.sin(angle),height+tilt*distance,cz+distance*Math.cos(angle))
   camera.lookAt(cx,height,cz);camera.updateMatrixWorld();camera.updateProjectionMatrix()
-  last=new Float32Array([...camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse).elements,...camera.position.toArray(),1,...color,1,type,gloss,moving?0:1,gaps?1:0,...powers[studio]])
+  // Account for the final canvas downsample on standard-density screens.
+  const outputFootprint=Math.max(1,d/devicePixelRatio)
+  last=new Float32Array([...camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse).elements,...camera.position.toArray(),outputFootprint,...color,1,type,gloss,moving?0:1,gaps?1:0,...powers[studio]])
   if(ground)draw(last)
  }
 }

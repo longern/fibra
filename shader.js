@@ -1,3 +1,4 @@
+import {cell,origin,scale,textureWidth,margin,pitch} from './pores.js'
 import {samplesPerBox,layers,floorY,floorExtent} from './studio.js'
 import {widths,curve,hipY,hipZ} from './pattern.js'
 const seamWidths=curve(widths).map(([y,change])=>
@@ -31,7 +32,7 @@ float ggx(vec3 v,vec3 l,vec3 n,vec3 t,vec3 b,float ax,float ay,float nv,float nl
 float roomFill(vec4 power){return dot(power,vec4(.035,.032,.044,.039));}
 // Radiance from every emitter is integrated at its actual position. The
 // white stage is a shadow catcher, using the same incident irradiance.
-vec4 illuminate(vec3 p,vec3 n,vec3 v,vec3 warp,vec3 albedo,vec3 f0,float ax,float ay,float ao,vec4 power,float noise,float quality){
+vec4 illuminate(vec3 p,vec3 n,vec3 v,vec3 warp,vec3 albedo,vec3 f0,float ax,float ay,float ao,vec4 power,float noise,float quality,vec3 bodyPos,vec3 bodyNormal,float aperture,float gap,vec4 opening){
  vec3 along=warp-n*dot(n,warp);
  if(dot(along,along)<.00001){along=cross(n,vec3(.0,.0,1.0));}
  vec3 b=normalize(along);
@@ -43,6 +44,10 @@ vec4 illuminate(vec3 p,vec3 n,vec3 v,vec3 warp,vec3 albedo,vec3 f0,float ax,floa
  vec3 u=.071*(cos(phi)*t+sin(phi)*b);
  vec3 w=cross(n,u);
  float direct=0.0;
+ // The incoming ray must pass the near lip too. Integrate visibility
+ // from the backing point through the same opening used by the eye.
+ float backingLight=0.0;
+ float yarnDepth=.006+min(.012,gap);
  vec3 specular=vec3(0.0);
  for(int i=0;i<${layers};i++){
   vec3 toLight=lamps[i].origin.xyz-p;
@@ -61,6 +66,17 @@ vec4 illuminate(vec3 p,vec3 n,vec3 v,vec3 warp,vec3 albedo,vec3 f0,float ax,floa
                   +shadow(p+.68*w,n,nl,i)+shadow(p-.68*w,n,nl,i));
    }
    direct+=irradiance*visibility;
+   if(aperture>0.0){
+    vec3 ray=lamps[i].origin.xyz-bodyPos;
+    float d2=dot(ray,ray);
+    vec3 dir=ray*inversesqrt(d2);
+    float incident=emission*max(0.0,-dot(dir,lamps[i].axis.xyz))*max(0.0,dot(bodyNormal,dir))/d2;
+    float cosIn=max(.08,dot(bodyNormal,dir));
+    vec3 hit=opening.xyz+yarnDepth*(dir/cosIn-bodyNormal);
+    float clear=1.0-smoothstep(.011,.026,length(hit));
+    float through=mix(.26,.13+.34*clear,opening.w);
+    backingLight+=incident*visibility*through;
+   }
    float vh=sqrt(max(.0001,.5+.5*dot(l,v)));
    vec3 fresnel=f0+(vec3(1.0)-f0)*pow(max(0.0,1.0-vh),5.0);
    specular+=fresnel*(irradiance*visibility*ggx(v,l,n,t,b,ax,ay,nv,nl));
@@ -70,7 +86,16 @@ vec4 illuminate(vec3 p,vec3 n,vec3 v,vec3 warp,vec3 albedo,vec3 f0,float ax,floa
  // occlusion only affects indirect light, never a visible softbox.
  float room=roomFill(power);
  vec3 diffuse=albedo*(vec3(1.0)-f0)*.91*(direct/3.14159265+room*ao);
- return vec4(displayColor(diffuse+specular),1.0);
+ vec3 radiance=diffuse+specular;
+ if(aperture>0.0){
+  // Matte skin-toned mannequin under the knit. Light is attenuated
+  // by the surrounding yarn and the distance from the backing.
+  vec3 skin=toLinear(vec3(.845,.666,.548));
+  float transmission=.72+.28*exp(-gap*25.0);
+  vec3 backing=skin*(transmission*backingLight/3.14159265+.33*room*ao);
+  radiance=mix(radiance,backing,aperture);
+ }
+ return vec4(displayColor(radiance),1.0);
 }
 float roundedCut(float d){
  if(d<-.105){return 0.0;}
@@ -80,7 +105,43 @@ float roundedCut(float d){
 float stitch(float d,float t){
  return .32*bell(d/.012)+.25*bell((abs(d)-.032)/.008)*smoothstep(-.75,.0,sin(t*166.0));
 }
-vec3 shade(vec3 p,vec3 patternPos,vec3 normal,float edge,vec3 eye,vec3 color,vec4 params,vec2 pixel,float gap,vec4 power,vec3 footprint,vec3 sleeveCut,vec3 seamTangent){
+// The dual of the surface lattice is a network of three-way junctions.
+// Look up the three adjacent cells without choosing a projection plane.
+mat3 cellsAt(vec3 p,vec3 bodyNormal){
+ vec3 cellPos=floor((p+vec3(${origin.join(',')}))*${scale}.0);
+ int address=int(cellPos.x+${cell[0]}.0*(cellPos.y+${cell[1]}.0*cellPos.z));
+ vec4 range=poreSample(address);
+ int first=int(range.x+${textureWidth}.0*range.y);
+ vec3 a=vec3(${margin},0.0,0.0);
+ vec3 b=-a;
+ vec3 c=vec3(0.0,${margin},0.0);
+ float da=dot(a,a);
+ float db=da;
+ float dc=da;
+ for(int j=0;j<int(range.z);j++){
+  vec4 data=poreSample(first+j);
+  vec3 d=p-(data.xyz/3500.0-vec3(3.5,7.0,1.0));
+  float r=dot(d,d);
+  if(r<dc){
+   // Octahedral normals separate opposite sides of the finger webs.
+   float hi=floor(data.w/256.0);
+   vec2 uv=vec2(data.w-256.0*hi,hi)/127.5-vec2(1.0);
+   vec3 axis=vec3(uv,1.0-abs(uv.x)-abs(uv.y));
+   axis=vec3(uv-sign(uv)*max(0.0,-axis.z),axis.z);
+   if(dot(axis,bodyNormal)>.14){
+    if(r<da){
+     c=b;dc=db;b=a;db=da;a=d;da=r;
+    }else if(r<db){
+     c=b;dc=db;b=d;db=r;
+    }else{
+     c=d;dc=r;
+    }
+   }
+  }
+ }
+ return mat3(a,b,c);
+}
+vec3 shade(vec3 p,vec3 patternPos,vec3 normal,float edge,vec3 eye,vec3 color,vec4 params,vec2 pixel,float gap,vec4 power,vec3 footprint,vec3 sleeveCut,vec3 seamTangent,vec3 bodyNormal,float pixelSize){
  vec3 v=normalize(eye-p);
  vec3 n=normalize(normal);
  float x=abs(p.x);
@@ -91,6 +152,10 @@ vec3 shade(vec3 p,vec3 patternPos,vec3 normal,float edge,vec3 eye,vec3 color,vec
  float materialId=params.x;
  float gloss=params.y;
  float seam=0.0;
+ float aperture=0.0;
+ vec3 yarnAxis=vec3(0.0);
+ float yarnWeight=0.0;
+ vec4 opening=vec4(0.0);
  vec3 base=color;
  // Trace the actual collar in material coordinates. Finishing and
  // stitching follow the cut as the cloth slides, even under tension.
@@ -153,9 +218,80 @@ ${seamWidths}
 
   base*=1.0-.025*topstitch;
   if(materialId>2.5){
-   float hole=sin((x+.45*z)*104.0)*sin(y*132.0);
-   float meshDetail=1.0-smoothstep(.009,.026,max(footprint.x+.45*footprint.z,footprint.y));
-   base*=1.0-mix(.057,.34*smoothstep(.53,.96,hole),meshDetail);
+   float detail=1.0-smoothstep(.010,.026,pixelSize);
+   float strands=1.0-smoothstep(.005,.014,pixelSize);
+   float cosine=max(.08,dot(bodyNormal,v));
+   vec3 slopeToEye=v/cosine-bodyNormal;
+   float angleCover=max(0.0,1.0-.20*length(slopeToEye));
+   float seamCover=1.0-smoothstep(.035,.26,seam);
+   float average=.425*angleCover;
+   aperture=average;
+   if(detail>0.0){
+    mat3 cells=cellsAt(patternPos,bodyNormal);
+    vec3 a=cells[0];
+    vec3 b=cells[1];
+    vec3 c=cells[2];
+    vec3 mid=.5*(a+b);
+    vec3 acrossWeb=normalize(a-b);
+    vec3 courseDir=cross(bodyNormal,acrossWeb);
+    vec3 alongWeb=courseDir/max(.00001,length(courseDir));
+    float spacing=clamp(length(a-b)/${pitch},.83,1.30);
+    float across=dot(mid,acrossWeb)/spacing;
+    float along=dot(mid,alongWeb);
+    float junction=1.0-smoothstep(.002,.019,length(c)-length(a));
+    // Two yarn bundles twist around the edge between adjacent cells.
+    // Reversing the edge exchanges the two yarns and preserves height.
+    float theta=along*168.0;
+    float offset=.0055*cos(theta);
+    float tangentSlope=-.924*sin(theta);
+    float height=.0049*sin(theta);
+    float stretch=inversesqrt(1.0+tangentSlope*tangentSlope);
+    float yarnRadius=.00595+.0025*junction;
+    float d1=(across-offset)*stretch/yarnRadius;
+    float d2=(across+offset)*stretch/yarnRadius;
+    float z1=height+yarnRadius*sqrt(max(0.0,1.0-d1*d1));
+    float z2=-height+yarnRadius*sqrt(max(0.0,1.0-d2*d2));
+    float filterWidth=max(.00032,.64*pixelSize);
+    float mask1=1.0-smoothstep(-filterWidth,filterWidth,(abs(d1)-1.0)*yarnRadius);
+    float mask2=1.0-smoothstep(-filterWidth,filterWidth,(abs(d2)-1.0)*yarnRadius);
+    float top=smoothstep(-filterWidth,filterWidth,z1-z2);
+    float amount=max(mask1,mask2);
+    float firstWeight=mix(1.0-mask2,1.0,top)*mask1;
+    float secondWeight=(1.0-mask1*top)*mask2;
+    float side=(firstWeight-secondWeight)/max(.0001,firstWeight+secondWeight);
+    float u=clamp(mix(d2,d1,.5+.5*side),-.96,.96);
+    // Follow the rounded cross section of the uppermost yarn. Its
+    // specular axis follows the tangent through the crossing.
+    float tilt=side*tangentSlope;
+    vec3 acrossYarn=normalize(acrossWeb-tilt*alongWeb);
+    vec3 alongYarn=alongWeb+tilt*acrossWeb;
+    float fine=1.0-smoothstep(.0013,.0045,pixelSize);
+    float phase=7.4*u+1.8*theta;
+    float ply=(sin(phase)+.41*sin(3.0*phase))*fine;
+    float rib=.58*u+.18*ply;
+    float rise=side*.82*cos(theta);
+    vec3 yarnNormal=acrossYarn*rib-.27*rise*alongYarn;
+    float relief=amount*strands*seamCover*(1.0-.48*junction);
+    n=normalize(n+relief*yarnNormal);
+    yarnAxis=alongYarn;
+    yarnWeight=relief;
+    float crossing=height*side/.0049;
+    float twist=.17*crossing+.08*ply-.23*u*u+.07*junction-.075*fine*cos(phase);
+    base*=1.0+relief*twist;
+    // The skin is visible only between the yarns. At oblique angles
+    // the lower strand hides part of the backing under the upper one.
+    float slope=abs(dot(slopeToEye,acrossWeb));
+    float wall=.0055*slope;
+    float openPair=1.0-amount;
+    float envelope=smoothstep(-filterWidth,filterWidth,abs(across)-.0115-.002*junction);
+    float openSpace=mix(envelope,openPair,strands);
+    float clear=smoothstep(-filterWidth,filterWidth,abs(across)-.0098-wall);
+    float hole=min(openSpace,clear);
+    base*=1.0-.38*detail*(openSpace-hole);
+    aperture=mix(average,hole,detail);
+    opening=vec4(a-(.006+min(.012,gap))*slopeToEye,detail);
+   }
+   aperture*=seamCover*smoothstep(.02,.23,cosine);
   }
  }
  // The projections of the panel grain define the microfacet axes.
@@ -164,6 +300,9 @@ ${seamWidths}
  float shin=1.0-smoothstep(-1.0,.6,y);
  float incline=mix(-.095*shin,.105-.31*smoothstep(3.15,4.1,y),sleeve);
  vec3 warp=normalize(vec3(sign(p.x)*incline,1.0-.8*instep,-.35*sleeve-1.35*instep));
+ if(yarnWeight>0.0){
+  warp=mix(warp,yarnAxis*sign(dot(yarnAxis,warp)+.00001),yarnWeight);
+ }
  float rough=1.0-gloss;
  float ax=.125+.27*rough*rough;
  float ay=.40+.15*rough;
@@ -191,6 +330,7 @@ ${seamWidths}
  float stitches=cos(course+.55*cos(wale)*fine)*crossFine;
  float yarnVariation=sin(143.0*x+16.0*y+z*38.0)*sin(213.0*x-14.0*y+z*63.0);
  float thread=.078*fibre+.045*stitches+.044*yarnVariation*(1.0-smoothstep(.004,.017,footprint.x+footprint.z));
+ if(materialId>2.5){thread=0.0;}
  vec3 dye=toLinear(base)*(1.0-.57*seam);
  // Effective yarn reflectance: the dielectric surface and a fraction of
  // coloured fibre scattering share the directional lobe.
@@ -202,7 +342,7 @@ ${seamWidths}
   heat=mix(heat,vec3(1.0,.74,.15),max(0.0,value*2.0-1.0));
   return heat*(.64+.36*max(0.0,dot(n,v)));
  }
- vec4 lit=illuminate(p,n,v,warp,dye,f0,ax*slope,ay*slope,edge,power,noise,params.z);
+ vec4 lit=illuminate(p,n,v,warp,dye,f0,ax*slope,ay*slope,edge,power,noise,params.z,patternPos,bodyNormal,aperture,gap,opening);
  return lit.rgb+vec3(grain);
 }
 vec4 floorShadow(vec3 p,vec4 power){
@@ -233,16 +373,20 @@ layout(location=2) in vec3 b;
 layout(location=3) in vec3 nb;
 layout(location=4) in float e;
 layout(location=5) in vec3 thread;
-out vec3 p,n,rest,cut;
+out vec3 p,n,rest,cut,bodyN;
 out float edge,gap;
-void main(){p=b;rest=a;n=nb;cut=thread;edge=e;gap=max(0.0,dot(b-a,na));gl_Position=m*vec4(p,1.);}
+void main(){p=b;rest=a;bodyN=na;n=nb;cut=thread;edge=e;gap=max(0.0,dot(b-a,na));gl_Position=m*vec4(p,1.);}
 `
 export const fragment=glHeader+`
-in vec3 p,n,rest,cut;
+in vec3 p,n,rest,cut,bodyN;
 in float edge,gap;
 out vec4 frag;
 uniform highp sampler2DArrayShadow depths;
 uniform sampler2D floorMap;
+uniform highp usampler2D poreMap;
+vec4 poreSample(int i){
+ return vec4(texelFetch(poreMap,ivec2(i%${textureWidth},i/${textureWidth}),0));
+}
 vec4 groundSample(vec3 p,float row){
  return 2.0*textureLod(floorMap,p.xz/vec2(${floorExtent*2}.0,${floorExtent*4}.0)+vec2(.5,row),0.0);
 }
@@ -254,13 +398,14 @@ float shadow(vec3 p,vec3 n,float nl,int i){
 }
 `+surface+`
 void main(){
+ float pixelSize=eye.w*max(length(dFdx(rest)),length(dFdy(rest)));
  vec3 footprint=fwidth(p);
  vec3 seamTangent=dFdx(cut.x)*dFdy(p)-dFdy(cut.x)*dFdx(p);
  if(edge<0.0){
   if(eye.y<${floorY})discard;
   frag=floorShadow(p,power);return;
  }
- frag=vec4(shade(p,rest,n,edge,eye.xyz,color.xyz,params,gl_FragCoord.xy,gap,power,footprint,cut,seamTangent),1.);}
+ frag=vec4(shade(p,rest,n,edge,eye.xyz,color.xyz,params,gl_FragCoord.xy,gap,power,footprint,cut,seamTangent,normalize(bodyN),pixelSize),1.);}
 `
 export const wgsl=`
 struct Uniforms {m:mat4x4f,eye:vec4f,color:vec4f,params:vec4f,power:vec4f}
@@ -271,6 +416,10 @@ struct Lamp {vp:mat4x4f,origin:vec4f,axis:vec4f}
 @group(0) @binding(3) var compareDepth:sampler_comparison;
 @group(0) @binding(4) var floorMap:texture_2d<f32>;
 @group(0) @binding(5) var linearSampler:sampler;
+@group(0) @binding(6) var poreMap:texture_2d<u32>;
+fn poreSample(i:i32)->vec4f{
+ return vec4f(textureLoad(poreMap,vec2i(i%${textureWidth},i/${textureWidth}),0));
+}
 fn groundSample(p:vec3f,row:f32)->vec4f{
  return 2.0*textureSampleLevel(floorMap,linearSampler,p.xz/vec2f(${floorExtent*2}.0,${floorExtent*4}.0)+vec2f(.5,row),0.);
 }
@@ -284,18 +433,19 @@ fn clip(p:vec4f)->vec4f{return vec4f(p.xy,(p.z+p.w)*.5,p.w);}
 @vertex fn caster(@location(2) b:vec3f,@builtin(instance_index) i:u32)->@builtin(position) vec4f{
  return clip(lamps[i].vp*vec4f(b,1.));
 }
-struct Output {@builtin(position) coord:vec4f,@location(0) p:vec3f,@location(1) n:vec3f,@location(2) edge:f32,@location(3) gap:f32,@location(4) rest:vec3f,@location(5) cut:vec3f}
+struct Output {@builtin(position) coord:vec4f,@location(0) p:vec3f,@location(1) n:vec3f,@location(2) edge:f32,@location(3) gap:f32,@location(4) rest:vec3f,@location(5) cut:vec3f,@location(6) bodyN:vec3f}
 @vertex fn vs(@location(0) a:vec3f,@location(1) na:vec3f,@location(2) b:vec3f,@location(3) nb:vec3f,@location(4) e:f32,@location(5) thread:vec3f)->Output{
- return Output(clip(ubo.m*vec4f(b,1.)),b,nb,e,max(0.0,dot(b-a,na)),a,thread);
+ return Output(clip(ubo.m*vec4f(b,1.)),b,nb,e,max(0.0,dot(b-a,na)),a,thread,na);
 }
-`+surface.replace(/(float|vec3|vec4) (\w+)\(([^)]*)\)\{/g,(_,type,name,args)=>'fn '+name+'('+args.split(',').map(a=>a.split(' ').reverse().join(':')).join(',')+')->'+type+'{')
-.replace(/(int|float|vec3|vec4) (\w+)=/g,'var $2:$1=').replaceAll(':int=',':i32=').replaceAll('atan(', 'atan2(').replaceAll('float','f32').replaceAll('inversesqrt','inverseSqrt').replace(/vec([234])/g,'vec$1f')+`
+`+surface.replace(/(float|vec3|vec4|mat3) (\w+)\(([^)]*)\)\{/g,(_,type,name,args)=>'fn '+name+'('+args.split(',').map(a=>a.split(' ').reverse().join(':')).join(',')+')->'+type+'{')
+.replace(/(int|float|vec2|vec3|vec4|mat3) (\w+)=/g,'var $2:$1=').replaceAll('mat3','mat3x3f').replaceAll(':int=',':i32=').replaceAll('int(', 'i32(').replaceAll('atan(', 'atan2(').replaceAll('float','f32').replaceAll('inversesqrt','inverseSqrt').replace(/vec([234])/g,'vec$1f')+`
 @fragment fn fs(i:Output)->@location(0) vec4f{
+ let pixelSize=ubo.eye.w*max(length(dpdx(i.rest)),length(dpdy(i.rest)));
  let footprint=fwidth(i.p);
  let seamTangent=dpdy(i.cut.x)*dpdx(i.p)-dpdx(i.cut.x)*dpdy(i.p);
  if(i.edge<0.0){
   if(ubo.eye.y<${floorY}){discard;}
   return floorShadow(i.p,ubo.power);
  }
- return vec4f(shade(i.p,i.rest,i.n,i.edge,ubo.eye.xyz,ubo.color.xyz,ubo.params,i.coord.xy,i.gap,ubo.power,footprint,i.cut,seamTangent),1.);
+ return vec4f(shade(i.p,i.rest,i.n,i.edge,ubo.eye.xyz,ubo.color.xyz,ubo.params,i.coord.xy,i.gap,ubo.power,footprint,i.cut,seamTangent,normalize(i.bodyN),pixelSize),1.);
 }`
