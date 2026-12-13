@@ -1,5 +1,6 @@
 import {setup} from './render.js'
 import {initWorkspace} from './workspace.js'
+import {textiles} from './textiles.js'
 const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)]
 const paths={
  cube:'M12 2 3 7v10l9 5 9-5V7L12 2ZM3 7l9 5 9-5M12 12v10',
@@ -18,7 +19,6 @@ const paths={
  spin:'M10 17c-5-.5-8-2.5-8-5 0-3 4-5 10-5s10 2 10 5c0 2-2 4-5 4.5M7 13l4 4-4 3'
 }
 all('[data-icon]').forEach(el=>el.innerHTML='<svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[el.dataset.icon]+'"/></svg>')
-const fabrics=[['油光莱卡',86,72],['哑光弹力布',9,60],['丝光缎面',51,47],['透气网布',16,54]]
 const colors=[['鸢尾蓝','#505bc7'],['曜石黑','#202229'],['银灰','#9096a0'],['珍珠白','#ebeced'],['烈焰红','#cf263d'],['松石绿','#078077'],['紫罗兰','#804ac8']]
 const views=[[0,.73,.45,1,.16,.022],[0,4.6,.42,2.75,.16,.02],[2.13,.82,1.57,6,.84,.16],[1.89,-6.23,.84,7.8,.55,.62]]
 const state={studio:0}
@@ -46,7 +46,7 @@ function setPart(i){
  select('.parts button',i,'selected');select('.view',0);stop();render()
 }
 function setFabric(i){
- const [,gloss,tension]=fabrics[i]
+ const {gloss,tension}=textiles[i]
  $('#sample').style.backgroundImage='url(./f'+i+'.webp)'
  state.type=i;select('#fabrics button',i)
  for(const [key,value] of Object.entries({gloss,tension})){
@@ -62,7 +62,7 @@ function setColor(i,name,c){
  state.color=c.slice(1).match(/../g).map(h=>parseInt(h,16)/255)
  render()
 }
-fabrics.forEach(([name],i)=>{
+textiles.forEach(({name},i)=>{
  const b=document.createElement('button');b.textContent=name;b.style.backgroundImage='linear-gradient(transparent 35%,#080c16ba),url(./f'+i+'.webp)'
  b.onclick=()=>{setFabric(i);render()};$('#fabrics').append(b)
 })

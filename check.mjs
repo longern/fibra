@@ -2,7 +2,7 @@ import {readFileSync} from 'node:fs'
 import assert from 'node:assert/strict'
 import {steps} from './iterations.js'
 import {createSolver} from './elastic.js'
-import {textiles} from './shell.js'
+import {textiles} from './textiles.js'
 import {cutSleeves} from './sleeve.js'
 import {checkCrossings} from './check-crossings.mjs'
 import {floorY} from './studio.js'
@@ -204,9 +204,10 @@ function checkBending(fitted){
  for(const [region,d] of Object.entries(peak))assert(d>.00001&&d<2,'lost or unstable bending in '+region)
 }
 let reference
+const presets=textiles.map(({tension},type)=>[type,tension/100])
 const settings=process.argv.includes('--limits')
  ?textiles.flatMap((_,type)=>[[type,0],[type,1]])
- :[[0,0],[0,1],[0,.72],[1,.6],[2,.47],[3,.54],[0,0]]
+ :[[0,0],[0,1],...presets,[0,0]]
 function referenceFit(type,t){
  solver.advance(t,type,steps.body)
  const fitted=solver.result()
@@ -250,7 +251,7 @@ if(process.argv.includes('--gpu-fallback')){
  const {openCompute,compare}=await import('./check-compute.mjs')
  const browser=await openCompute()
  try{
-  const cases=process.argv.includes('--limits')?settings:settings.slice(2,6)
+  const cases=process.argv.includes('--limits')?settings:presets
   for(const [type,t] of cases){
    const result=await browser.run(type,t)
    compare(referenceFit(type,t),result)

@@ -1,6 +1,7 @@
 import {fittedPanels} from './membrane.js'
 import {cutSleeves,sleeveEdge,sewnEdge} from './sleeve.js'
-import {createShell,textiles} from './shell.js'
+import {createShell} from './shell.js'
+import {textiles} from './textiles.js'
 import {fingerEdge} from './fingers.js'
 // Fit the panels and seams, then equilibrate the continuous shell.
 export function createSolver(vertices,indices,bodyCount,limit,sleeves=cutSleeves(vertices,indices,limit)){

@@ -17,3 +17,18 @@ for i in range(4):
   l=(.28+.48*l+.076*grain)*(1-.8*np.clip((dot-.36)*5,0,1))
  rgb=np.clip(l[:,:,None]*[224,232,250],0,255)
  Image.fromarray(rgb.astype('uint8')).save('public/f%d.webp'%i,quality=94)
+
+# A folded black rubber sheet. Reflect long strip lights in the slope
+# of the folds, with no woven grain or diffuse fibre highlights.
+t=.76*x+.58*y+.065*np.sin(4.9*x-3.7*y)+.09*x*y
+h=np.sin(12*t-.45)+.34*np.sin(19*t+1.8*y)+.18*np.cos(26*t-2.2*x)
+dy,dx=np.gradient(h)
+angle=2*np.arctan((dx+dy)*12)
+def panel(center,width,spread):
+ d=angle-center
+ return .5*(np.tanh((d+width)/spread)-np.tanh((d-width)/spread))
+l=.044+.043*(1+np.sin(angle))+.05*np.tanh(h)+.13*panel(.60,.55,.25)
+l+=.27*panel(.63,.23,.058)+.60*panel(.7,.095,.026)
+l+=.54*panel(-1.04,.075,.022)+.17*panel(-1.04,.19,.092)
+rgb=np.clip(l[:,:,None]*[232,240,255],0,255)
+Image.fromarray(rgb.astype('uint8')).save('public/f4.webp',quality=94)

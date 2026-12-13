@@ -1,4 +1,5 @@
 import {steps as iterations} from './iterations.js'
+import {textiles} from './textiles.js'
 import {widths,cuttingWidth,hipY,hipZ} from './pattern.js'
 
 // A single mesh from the back through the gusset and up to the chest.
@@ -72,7 +73,7 @@ export function fittedPanels(vertices,indices,limit){
   const h=min+r*spacing
   const i=r*cols+c,x=(2*c/(cols-1)-1)*halfWidth(h),z=sample(x,h)
   // Add 55 mm along the back rise before negative ease. Keep this
-  // allowance in the shared flat pattern for all four textiles.
+  // allowance in the shared flat pattern for all materials.
   xy[2*i]=x;xy[2*i+1]=h+.39*(Math.max(-1.54,Math.min(-.12,h))+.12)
   P[3*i]=x;P[3*i+1]=worldY(h,z);P[3*i+2]=worldZ(h,z)
   if(c)link(i,i-1,1)
@@ -82,7 +83,7 @@ export function fittedPanels(vertices,indices,limit){
  const initial=P.slice(),edges=new Float32Array(links),K=new Float32Array(links.length/5),rest=K.slice()
  let previous=''
  function prepare(tension,type){
-  const weft=[1.16,.95,1.03,.83][type],warp=[.94,1.06,.76,.92][type]
+  const [weft,warp]=textiles[type].panel
   const cutX=.958-.19*tension,cutY=.966-.07*tension
   for(let e=0,t=0;e<edges.length;e+=5,t++){
    rest[t]=Math.hypot(edges[e+2]*cutX,edges[e+3]*cutY)

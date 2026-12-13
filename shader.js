@@ -1,6 +1,7 @@
 import {cell,origin,scale,textureWidth,margin,pitch} from './pores.js'
 import {samplesPerBox,layers,floorY,floorExtent} from './studio.js'
 import {widths,curve,hipY,hipZ} from './pattern.js'
+import {coating} from './coating.js'
 const seamWidths=curve(widths).map(([y,change])=>
  '  panelWidth+='+change.toFixed(7)+'*roundedCut(row - '+y.toFixed(4)+');'
 ).join('\n')
@@ -30,9 +31,10 @@ float ggx(vec3 v,vec3 l,vec3 n,vec3 t,vec3 b,float ax,float ay,float nv,float nl
  return distribution*.5/max(.0001,nl*length(sv)+nv*length(sl));
 }
 float roomFill(vec4 power){return dot(power,vec4(.035,.032,.044,.039));}
+${coating}
 // Radiance from every emitter is integrated at its actual position. The
 // white stage is a shadow catcher, using the same incident irradiance.
-vec4 illuminate(vec3 p,vec3 n,vec3 v,vec3 warp,vec3 albedo,vec3 f0,float ax,float ay,float ao,vec4 power,float noise,float quality,vec3 bodyPos,vec3 bodyNormal,float aperture,float gap,vec4 opening){
+vec4 illuminate(vec3 p,vec3 n,vec3 v,vec3 warp,vec3 albedo,vec3 f0,float ax,float ay,float ao,vec4 power,float noise,float quality,vec3 bodyPos,vec3 bodyNormal,float aperture,float gap,vec4 opening,float polish,float normalSpread){
  vec3 along=warp-n*dot(n,warp);
  if(dot(along,along)<.00001){along=cross(n,vec3(.0,.0,1.0));}
  vec3 b=normalize(along);
@@ -49,6 +51,9 @@ vec4 illuminate(vec3 p,vec3 n,vec3 v,vec3 warp,vec3 albedo,vec3 f0,float ax,floa
  float backingLight=0.0;
  float yarnDepth=.006+min(.012,gap);
  vec3 specular=vec3(0.0);
+ vec3 reflected=reflect(-v,n);
+ vec4 visible=vec4(0.0);
+ vec4 weights=vec4(0.0);
  for(int i=0;i<${layers};i++){
   vec3 toLight=lamps[i].origin.xyz-p;
   float dist2=dot(toLight,toLight);
@@ -66,6 +71,13 @@ vec4 illuminate(vec3 p,vec3 n,vec3 v,vec3 warp,vec3 albedo,vec3 f0,float ax,floa
                   +shadow(p+.68*w,n,nl,i)+shadow(p-.68*w,n,nl,i));
    }
    direct+=irradiance*visibility;
+   if(polish>=0.0){
+    // Reuse visibility near the reflected ray on each light panel.
+    float distance2=.035+max(0.0,1.0-dot(l,reflected));
+    float weight=nl/(distance2*distance2);
+    visible[i/${samplesPerBox}]+=weight*visibility;
+    weights[i/${samplesPerBox}]+=weight;
+   }
    if(aperture>0.0){
     vec3 ray=lamps[i].origin.xyz-bodyPos;
     float d2=dot(ray,ray);
@@ -87,6 +99,17 @@ vec4 illuminate(vec3 p,vec3 n,vec3 v,vec3 warp,vec3 albedo,vec3 f0,float ax,floa
  float room=roomFill(power);
  vec3 diffuse=albedo*(vec3(1.0)-f0)*.91*(direct/3.14159265+room*ao);
  vec3 radiance=diffuse+specular;
+ if(polish>=0.0){
+  // Oil/air IOR ~1.45. Pigment affects the body, not the white reflection.
+  // Split the reflected energy between a smooth film and broader rubber.
+  float smoothness=polish*polish;
+  float spread=.016+.21*(1.0-polish)*(1.0-polish);
+  spread=length(vec2(spread,.63*normalSpread));
+  float film=coatReflection(p,reflected,spread,visible/max(weights,vec4(.0001)),power,ao);
+  float fresnel=f0.x+(1.0-f0.x)*pow(clamp(1.0-nv,0.0,1.0),5.0);
+  float share=.18+.77*smoothness;
+  radiance=diffuse*(1.0-fresnel)+mix(specular,vec3(fresnel*film),share);
+ }
  if(aperture>0.0){
   // Matte skin-toned mannequin under the knit. Light is attenuated
   // by the surrounding yarn and the distance from the backing.
@@ -141,7 +164,7 @@ mat3 cellsAt(vec3 p,vec3 bodyNormal){
  }
  return mat3(a,b,c);
 }
-vec3 shade(vec3 p,vec3 patternPos,vec3 normal,float edge,vec3 eye,vec3 color,vec4 params,vec2 pixel,float gap,vec4 power,vec3 footprint,vec3 sleeveCut,vec3 seamTangent,vec3 bodyNormal,float pixelSize){
+vec3 shade(vec3 p,vec3 patternPos,vec3 normal,float edge,vec3 eye,vec3 color,vec4 params,vec2 pixel,float gap,vec4 power,vec3 footprint,vec3 sleeveCut,vec3 seamTangent,vec3 bodyNormal,float pixelSize,float normalSpread){
  vec3 v=normalize(eye-p);
  vec3 n=normalize(normal);
  float x=abs(p.x);
@@ -177,47 +200,60 @@ ${seamWidths}
   float forward=smoothstep(.49,.88,z)*smoothstep(.28,.61,row);
   float rearWidth=1.51-.44*(y-5.17)-.028*(y-5.17)*(y-5.17);
   float back=smoothstep(4.52,5.12,y)*rear;
-  float torso=stitch(abs(patternPos.x)-frontWidth,row)*forward+stitch(x-rearWidth,y)*back;
   float hoodAxis=mix(.395,.68,smoothstep(6.98,7.59,patternPos.y));
   float gore=mix(.77,1.0,smoothstep(6.85,7.59,patternPos.y));
   float hoodJoin=abs(abs(patternPos.x)-gore*abs(patternPos.z-hoodAxis))*.7071;
-  float hood=stitch(hoodJoin,patternPos.y)*.63*(1.0-smoothstep(9.43,9.58,y));
-  seam=bodySide*torso+(1.0-bodySide)*hood;
-  // Low-profile twin-needle finish, 3.6 mm between the two rows.
-  float arc=atan(abs(patternPos.x),neckZ+.00001)*.70;
-  float pick=smoothstep(-.45,.42,cos(arc*190.0));
-  float topstitch=bell((band-.018)/.0065);
-  seam+=.24*bell(join/.012)+(.09+.19*pick)*topstitch;
-  // Shallow seam relief follows the surface tangent. The upper and
-  // lower lips of the flat join catch opposite sides of a softbox.
   vec3 across=vec3(0.0,1.0,0.0)-n*n.y;
-  float relief=join/.014*bell(join/.014)-.4*sign(join)*(band-.018)/.0065*topstitch;
   float resolved=1.0-smoothstep(.015,.06,footprint.y);
-  n=normalize(n-.14*resolved*relief*across);
   float zip=rear*smoothstep(1.75,2.05,y)*(1.0-smoothstep(7.82,7.96,y));
-  seam+=zip*(stitch(x-.051,y)+.20*bell(x/.041)*(.7+.3*cos(y*157.0)));
-  // The same material line drives the embedded thread in the solver.
-  // Keep the flat seam narrow as it runs onto the thumb.
-  float threadWidth=mix(.007,.011,smoothstep(1.26,1.85,patternPos.y));
-  if(sleeveCut.y<0.0){threadWidth=.0047;}
-  float threadDelta=sleeveCut.x/threadWidth;
-  float needle=smoothstep(-.52,.42,cos(213.0*sleeveCut.y));
   float fineSeam=1.0-smoothstep(.011,.049,length(footprint));
-  float flank=(abs(threadDelta)-1.72)/.57;
-  seam+=sleeveCut.z*(.31*bell(threadDelta)+(.072+.18*needle*fineSeam)*bell(flank));
-  // Resolve a shallow valley between the stitch rows in the deformed
-  // fabric tangent plane. Fade the relief below pixel resolution.
   vec3 gradient=cross(seamTangent,n);
   vec3 transverse=gradient/max(.000000001,length(gradient));
-  float groove=threadDelta*bell(threadDelta)-.43*sign(threadDelta)*flank*bell(flank);
-  n=normalize(n-.17*sleeveCut.z*fineSeam*groove*transverse);
-  seam+=stitch(y+5.74,z+x);
   float toeZ=z-mix(.56,-.33,step(0.0,p.x));
   float toeX=x-mix(2.33,1.34,step(0.0,p.x));
-  seam+=stitch(toeZ-1.67+.32*toeX,x+y)*(1.0-smoothstep(-6.29,-6.05,y));
+  if(materialId>3.5){
+   // Overlapped, glued sheet joins follow the original panel boundaries.
+   float width=.024;
+   float frontBond=bell((abs(patternPos.x)-frontWidth)/width)*forward;
+   float backBond=bell((x-rearWidth)/width)*back;
+   seam=mix(bell(hoodJoin/width),frontBond+backBond,bodySide);
+   seam+=bell(join/width)+sleeveCut.z*bell(sleeveCut.x/.016)+zip*bell(x/.063);
+   seam+=bell((y+5.74)/width)+bell((toeZ-1.67+.32*toeX)/.016)*(1.0-smoothstep(-6.29,-6.05,y));
+   float lip=join/width*bell(join/width);
+   float cuff=sleeveCut.x/.016*sleeveCut.z*bell(sleeveCut.x/.016);
+   n=normalize(normal+.12*resolved*lip*across+.10*fineSeam*cuff*transverse);
+  }else{
+   float torso=stitch(abs(patternPos.x)-frontWidth,row)*forward+stitch(x-rearWidth,y)*back;
+   float hood=stitch(hoodJoin,patternPos.y)*.63*(1.0-smoothstep(9.43,9.58,y));
+   seam=bodySide*torso+(1.0-bodySide)*hood;
+   // Low-profile twin-needle finish, 3.6 mm between the two rows.
+   float arc=atan(abs(patternPos.x),neckZ+.00001)*.70;
+   float pick=smoothstep(-.45,.42,cos(arc*190.0));
+   float topstitch=bell((band-.018)/.0065);
+   seam+=.24*bell(join/.012)+(.09+.19*pick)*topstitch;
+   // Shallow seam relief follows the surface tangent. The upper and
+   // lower lips of the flat join catch opposite sides of a softbox.
+   float relief=join/.014*bell(join/.014)-.4*sign(join)*(band-.018)/.0065*topstitch;
+   n=normalize(n-.14*resolved*relief*across);
+   seam+=zip*(stitch(x-.051,y)+.20*bell(x/.041)*(.7+.3*cos(y*157.0)));
+   // The same material line drives the embedded thread in the solver.
+   // Keep the flat seam narrow as it runs onto the thumb.
+   float threadWidth=mix(.007,.011,smoothstep(1.26,1.85,patternPos.y));
+   if(sleeveCut.y<0.0){threadWidth=.0047;}
+   float threadDelta=sleeveCut.x/threadWidth;
+   float needle=smoothstep(-.52,.42,cos(213.0*sleeveCut.y));
+   float flank=(abs(threadDelta)-1.72)/.57;
+   seam+=sleeveCut.z*(.31*bell(threadDelta)+(.072+.18*needle*fineSeam)*bell(flank));
+   // Resolve a shallow valley between the stitch rows in the deformed
+   // fabric tangent plane. Fade the relief below pixel resolution.
+   float groove=threadDelta*bell(threadDelta)-.43*sign(threadDelta)*flank*bell(flank);
+   n=normalize(n-.17*sleeveCut.z*fineSeam*groove*transverse);
+   seam+=stitch(y+5.74,z+x);
+   seam+=stitch(toeZ-1.67+.32*toeX,x+y)*(1.0-smoothstep(-6.29,-6.05,y));
 
-  base*=1.0-.025*topstitch;
-  if(materialId>2.5){
+   base*=1.0-.025*topstitch;
+  }
+  if(materialId>2.5 && materialId<3.5){
    float detail=1.0-smoothstep(.010,.026,pixelSize);
    float strands=1.0-smoothstep(.005,.014,pixelSize);
    float cosine=max(.08,dot(bodyNormal,v));
@@ -315,34 +351,46 @@ ${seamWidths}
   ax=.32+.21*rough;
   ay=.09+.18*rough*rough;
   tint=.23*gloss;
- }else if(materialId>2.5){
+ }else if(materialId>2.5 && materialId<3.5){
   ax=.25+.21*rough;
   ay=.37+.13*rough;
   tint=.065*gloss;
  }
- // Narrow, concentric knit loops become subpixel in the full-body view.
- // Filter the two periods separately to keep the glints stable in motion.
- float wale=(x+.43*z-y*incline)*910.0;
- float course=(y+.18*z)*1160.0;
- float fine=1.0-smoothstep(.0011,.0036,footprint.x+.43*footprint.z+abs(incline)*footprint.y);
- float crossFine=1.0-smoothstep(.001,.0029,footprint.y+.18*footprint.z);
- float fibre=sin(wale+.83*sin(course)*crossFine)*fine;
- float stitches=cos(course+.55*cos(wale)*fine)*crossFine;
- float yarnVariation=sin(143.0*x+16.0*y+z*38.0)*sin(213.0*x-14.0*y+z*63.0);
- float thread=.078*fibre+.045*stitches+.044*yarnVariation*(1.0-smoothstep(.004,.017,footprint.x+footprint.z));
- if(materialId>2.5){thread=0.0;}
+ float thread=0.0;
+ if(materialId<2.5){
+  // Narrow, concentric knit loops become subpixel in the full-body view.
+  // Filter the two periods separately to keep the glints stable in motion.
+  float wale=(x+.43*z-y*incline)*910.0;
+  float course=(y+.18*z)*1160.0;
+  float fine=1.0-smoothstep(.0011,.0036,footprint.x+.43*footprint.z+abs(incline)*footprint.y);
+  float crossFine=1.0-smoothstep(.001,.0029,footprint.y+.18*footprint.z);
+  float fibre=sin(wale+.83*sin(course)*crossFine)*fine;
+  float stitches=cos(course+.55*cos(wale)*fine)*crossFine;
+  float yarnVariation=sin(143.0*x+16.0*y+z*38.0)*sin(213.0*x-14.0*y+z*63.0);
+  thread=.078*fibre+.045*stitches+.044*yarnVariation*(1.0-smoothstep(.004,.017,footprint.x+footprint.z));
+ }
  vec3 dye=toLinear(base)*(1.0-.57*seam);
  // Effective yarn reflectance: the dielectric surface and a fraction of
  // coloured fibre scattering share the directional lobe.
  vec3 f0=vec3(.049)+dye*tint;
  float slope=1.0+.49*seam-thread;
+ float polish=-1.0;
+ if(materialId>3.5){
+  polish=gloss;
+  ax=.145+.29*rough;
+  ay=ax;
+  f0=vec3(.034);
+  dye=pow(toLinear(base),vec3(1.32))*(1.0-.085*seam);
+  slope=1.0+.18*seam;
+  grain=noise*.0038;
+ }
  if(params.w>.5){
   float value=clamp(gap/.10,0.0,1.0);
   vec3 heat=mix(vec3(.07,.16,.34),vec3(.04,.83,.84),min(1.0,value*2.0));
   heat=mix(heat,vec3(1.0,.74,.15),max(0.0,value*2.0-1.0));
   return heat*(.64+.36*max(0.0,dot(n,v)));
  }
- vec4 lit=illuminate(p,n,v,warp,dye,f0,ax*slope,ay*slope,edge,power,noise,params.z,patternPos,bodyNormal,aperture,gap,opening);
+ vec4 lit=illuminate(p,n,v,warp,dye,f0,ax*slope,ay*slope,edge,power,noise,params.z,patternPos,bodyNormal,aperture,gap,opening,polish,normalSpread);
  return lit.rgb+vec3(grain);
 }
 vec4 floorShadow(vec3 p,vec4 power){
@@ -399,13 +447,14 @@ float shadow(vec3 p,vec3 n,float nl,int i){
 `+surface+`
 void main(){
  float pixelSize=eye.w*max(length(dFdx(rest)),length(dFdy(rest)));
+ float normalSpread=eye.w*max(length(dFdx(n)),length(dFdy(n)));
  vec3 footprint=fwidth(p);
  vec3 seamTangent=dFdx(cut.x)*dFdy(p)-dFdy(cut.x)*dFdx(p);
  if(edge<0.0){
   if(eye.y<${floorY})discard;
   frag=floorShadow(p,power);return;
  }
- frag=vec4(shade(p,rest,n,edge,eye.xyz,color.xyz,params,gl_FragCoord.xy,gap,power,footprint,cut,seamTangent,normalize(bodyN),pixelSize),1.);}
+ frag=vec4(shade(p,rest,n,edge,eye.xyz,color.xyz,params,gl_FragCoord.xy,gap,power,footprint,cut,seamTangent,normalize(bodyN),pixelSize,normalSpread),1.);}
 `
 export const wgsl=`
 struct Uniforms {m:mat4x4f,eye:vec4f,color:vec4f,params:vec4f,power:vec4f}
@@ -441,11 +490,12 @@ struct Output {@builtin(position) coord:vec4f,@location(0) p:vec3f,@location(1) 
 .replace(/(int|float|vec2|vec3|vec4|mat3) (\w+)=/g,'var $2:$1=').replaceAll('mat3','mat3x3f').replaceAll(':int=',':i32=').replaceAll('int(', 'i32(').replaceAll('atan(', 'atan2(').replaceAll('float','f32').replaceAll('inversesqrt','inverseSqrt').replace(/vec([234])/g,'vec$1f')+`
 @fragment fn fs(i:Output)->@location(0) vec4f{
  let pixelSize=ubo.eye.w*max(length(dpdx(i.rest)),length(dpdy(i.rest)));
+ let normalSpread=ubo.eye.w*max(length(dpdx(i.n)),length(dpdy(i.n)));
  let footprint=fwidth(i.p);
  let seamTangent=dpdy(i.cut.x)*dpdx(i.p)-dpdx(i.cut.x)*dpdy(i.p);
  if(i.edge<0.0){
   if(ubo.eye.y<${floorY}){discard;}
   return floorShadow(i.p,ubo.power);
  }
- return vec4f(shade(i.p,i.rest,i.n,i.edge,ubo.eye.xyz,ubo.color.xyz,ubo.params,i.coord.xy,i.gap,ubo.power,footprint,i.cut,seamTangent,normalize(i.bodyN),pixelSize),1.);
+ return vec4f(shade(i.p,i.rest,i.n,i.edge,ubo.eye.xyz,ubo.color.xyz,ubo.params,i.coord.xy,i.gap,ubo.power,footprint,i.cut,seamTangent,normalize(i.bodyN),pixelSize,normalSpread),1.);
 }`

@@ -12,7 +12,7 @@ try{
   const file=new URL(route.request().url()).pathname.slice(1)||'index.html'
   if(file==='render.js')return route.fulfill({contentType:'text/javascript',
    body:'export async function setup(){return view=>{window.view=view}}'})
-  if(['index.html','style.css','main.js','workspace.js'].includes(file))
+  if(['index.html','style.css','main.js','workspace.js','textiles.js'].includes(file))
    return route.fulfill({path:file})
   return route.fulfill({status:204})
  })
@@ -42,6 +42,12 @@ try{
   assert.deepEqual(await box(),closed)
   console.log(width,height,closed.width,closed.height)
  }
+ await open('material')
+ await page.getByRole('button',{name:'亮油乳胶'}).tap()
+ assert.deepEqual(await page.evaluate(()=>[view.type,view.gloss,view.tension]),[4,.96,.67])
+ await open('surface')
+ await page.fill('#gloss','61')
+ assert.equal(await page.evaluate(()=>view.gloss),.61)
  await open('material')
  await page.locator('#fabrics button').nth(1).tap()
  await open('tint')

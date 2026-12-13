@@ -2,15 +2,6 @@ import {steps as iterations} from './iterations.js'
 import {hipY,hipZ} from './pattern.js'
 import {floorY} from './studio.js'
 
-// Relative to the transverse tension. Bend is the length sqrt(D/T)
-// in mm at reference tension. These are illustrative fabric presets.
-export const textiles=[
- {stretch:1.16,warp:1.66,bend:.31},
- {stretch:.84,warp:1.83,bend:.43},
- {stretch:.98,warp:1.42,bend:.36},
- {stretch:.68,warp:1.72,bend:.25}
-]
-
 // One directed slot per neighbour. The sewn mesh is oriented and
 // closed, including the transition from the collar to the hood.
 function stencil(idx,limit,count){
