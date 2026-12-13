@@ -1,6 +1,8 @@
 import {readFileSync} from 'node:fs'
 import assert from 'node:assert/strict'
 import {createSolver} from './elastic.js'
+import {checkCrossings} from './check-crossings.mjs'
+import {floorY} from './studio.js'
 const bytes=readFileSync('public/form.bin')
 const file=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength)
 const [vertexCount,indexCount,bodyCount,bodyIndices]=new Uint32Array(file,0,4)
@@ -30,7 +32,51 @@ const seam=[...new Set(rim)]
 const rises=seam.map(i=>vertices[i*13+1])
 assert(Math.max(...rises)-Math.min(...rises)>.42,'the neckline must drop at the front')
 
+// Slice the outer hip at mid-depth, away from the fingers. Each side
+// should widen gradually from the waist down to the upper thigh.
+function checkHips(mesh,offset){
+ for(const sign of [-1,1]){
+  const samples=new Float64Array(12)
+  for(let t=0;t<bodyIndices;t+=3){
+   const a=indices[t]*13+offset,b=indices[t+1]*13+offset,c=indices[t+2]*13+offset
+   if(sign*mesh[a]<1||sign*mesh[a]>2||mesh[a+1]<.4||mesh[a+1]>2.2)continue
+   const bz=mesh[b+2]-mesh[a+2],by=mesh[b+1]-mesh[a+1]
+   const cz=mesh[c+2]-mesh[a+2],cy=mesh[c+1]-mesh[a+1]
+   const det=bz*cy-by*cz
+   if(Math.abs(det)<1e-10)continue
+   const dz=.50-mesh[a+2]
+   for(let i=0;i<samples.length;i++){
+    const dy=1.85-.1*i-mesh[a+1]
+    const u=(dz*cy-dy*cz)/det,v=(dy*bz-dz*by)/det
+    if(u>=0&&v>=0&&u+v<=1){
+     const x=sign*((1-u-v)*mesh[a]+u*mesh[b]+v*mesh[c])
+     if(x<2)samples[i]=Math.max(samples[i],x)
+    }
+   }
+  }
+  assert(samples.every(x=>x>1.3),'missing outer hip section')
+  for(let i=1;i<samples.length;i++){
+   const change=100*(samples[i]-samples[i-1])
+   assert(change>-.5&&change<4,'abrupt change at hip / thigh junction')
+  }
+ }
+}
+checkHips(vertices,0)
+checkCrossings(vertices,indices,bodyIndices,0)
 function checkSurface(fitted){
+ checkHips(fitted,6)
+ checkCrossings(fitted,indices,bodyIndices,6)
+ for(const side of [-1,1]){
+  let heel=Infinity,ball=Infinity
+  for(let i=0;i<bodyCount;i++){
+   const p=13*i+6
+   if(side*fitted[p]<0||fitted[p+1]>-6.25)continue
+   const z=fitted[p+2]-(side<0?.56:-.33)
+   if(z<.4)heel=Math.min(heel,fitted[p+1])
+   if(z>1)ball=Math.min(ball,fitted[p+1])
+  }
+  for(const y of [heel,ball])assert(Math.abs(y-floorY)<.001,'sole lost contact with floor')
+ }
  let flips=0
  for(let t=0;t<bodyIndices;t+=3){
   const a=indices[t]*13,b=indices[t+1]*13,c=indices[t+2]*13
@@ -62,9 +108,13 @@ function checkSurface(fitted){
    }
   }
   assert(result.every(Number.isFinite),'missing panel coverage')
-  return (result[1]-.5*(result[0]+result[2]))*100
+  return {rel:(result[1]-.5*(result[0]+result[2]))*100,centre:result[1]*100}
  }
- const pelvic=profile(1.08,1),seat=profile(1.84,-1)
+ const pelvic=profile(1.08,1).rel,seat=profile(1.84,-1).rel
+ const lower=profile(1.085,-1).rel,turn=profile(1.01,-1).rel
+ assert(lower> -9.5&&lower<0&&turn> -11.5&&turn<0,'pinched or flattened rear rise')
+ const lumbar=[3.04,3.08,3.12].map(y=>profile(y,-1).centre)
+ assert(Math.abs(lumbar[0]-2*lumbar[1]+lumbar[2])<.35,'ridge at lumbar transition')
  const collarMm=Math.max(...seam.map(i=>{
   const p=13*i
   let d=0
@@ -74,7 +124,8 @@ function checkSurface(fitted){
  assert(collarMm<2.5,'binding lifted away from the neck')
  assert(pelvic> -4 && pelvic<10,'pinched or overextended lower front')
  assert(seat> -10 && seat<3,'seat must span the centre')
- return {collarMm:collarMm.toFixed(2),pelvicMm:pelvic.toFixed(2),seatMm:seat.toFixed(2)}
+ return {collarMm:collarMm.toFixed(2),pelvicMm:pelvic.toFixed(2),seatMm:seat.toFixed(2),
+  lowerMm:lower.toFixed(2),turnMm:turn.toFixed(2)}
 }
 const solver=createSolver(vertices,indices,bodyCount,bodyIndices)
 let reference

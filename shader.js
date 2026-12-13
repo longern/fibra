@@ -1,5 +1,5 @@
 import {samplesPerBox,layers,floorY,floorExtent} from './studio.js'
-import {widths,curve} from './pattern.js'
+import {widths,curve,hipY,hipZ} from './pattern.js'
 const seamWidths=curve(widths).map(([y,change])=>
  '  panelWidth+='+change.toFixed(7)+'*roundedCut(row - '+y.toFixed(4)+');'
 ).join('\n')
@@ -101,7 +101,8 @@ vec3 shade(vec3 p,vec3 patternPos,vec3 normal,float edge,vec3 eye,vec3 color,vec
  float band=abs(join);
  float bodySide=1.0-smoothstep(-.015,.01,join);
  {
-  float row=y+(1.0-smoothstep(1.35,2.45,y))*(z-1.35);
+  float rise=patternPos.y-${hipY};
+  float row=atan(patternPos.z-${hipZ},max(.00001,-rise))+max(0.0,rise);
   float panelWidth=${widths[0][1]};
 ${seamWidths}
   // Raglan joins land on the neckline. The hood gores are offset
@@ -111,7 +112,7 @@ ${seamWidths}
   float forward=smoothstep(.49,.88,z)*smoothstep(.28,.61,row);
   float rearWidth=1.51-.44*(y-5.17)-.028*(y-5.17)*(y-5.17);
   float back=smoothstep(4.52,5.12,y)*rear;
-  float torso=stitch(x-frontWidth,y)*forward+stitch(x-rearWidth,y)*back;
+  float torso=stitch(abs(patternPos.x)-frontWidth,row)*forward+stitch(x-rearWidth,y)*back;
   float hoodAxis=mix(.395,.68,smoothstep(6.98,7.59,patternPos.y));
   float gore=mix(.77,1.0,smoothstep(6.85,7.59,patternPos.y));
   float hoodJoin=abs(abs(patternPos.x)-gore*abs(patternPos.z-hoodAxis))*.7071;

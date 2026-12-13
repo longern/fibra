@@ -79,7 +79,7 @@ export function createSolver(vertices,indices,bodyCount,limit){
   spring(a,c,.32);spring(b,d,.32)
  }
  const initial=pos.slice()
- let setting
+ let setting,shrink=0
  function advance(tension,type,steps){
   const current=tension+':'+type
   if(setting!==current){
@@ -88,7 +88,7 @@ export function createSolver(vertices,indices,bodyCount,limit){
    setting=current
   }
   panel.solve(tension,type)
-  const shrink=.018+.235*tension
+  shrink=.018+.235*tension
   const stiffness=[1.16,.84,.98,.68][type]
 
   for(let step=0;step<steps;step++){
@@ -128,9 +128,47 @@ export function createSolver(vertices,indices,bodyCount,limit){
     }
   }
  }
+ // Couple the edges of the narrow gusset to the upper inseams. On
+ // the near-vertical thigh walls the contact chart has little resolution.
+ // Relax the shared shell springs there in 3D with unilateral contact.
+ const inset=[],ties=[],inseamStep=new Float64Array(count)
+ for(let i=0;i<bodyCount;i++){
+  const a=i*3
+  const distance=Math.min(.39-Math.abs(initial[a]),initial[a+1]-.26,
+   1.31-initial[a+1],initial[a+2]+.24,1-initial[a+2])
+  if(distance<=0)continue
+  inset.push(i)
+  inseamStep[i]=.76*Math.min(1,distance/.15)/degree[i]
+ }
+ for(let e=0;e<total;e++)
+  if(inseamStep[edges[e*2]]||inseamStep[edges[e*2+1]])ties.push(e)
+ function joinInseams(surface){
+  const target=floats(3*inset.length)
+  for(let k=0;k<inset.length;k++){
+   const a=3*inset[k]
+   for(let j=0;j<3;j++)target[3*k+j]=surface[a+j]
+  }
+  for(let step=0;step<80;step++){
+   for(const i of inset)force.fill(0,3*i,3*i+3)
+   for(const e of ties){
+    const a=3*edges[2*e],b=3*edges[2*e+1]
+    const x=surface[b]-surface[a],y=surface[b+1]-surface[a+1],z=surface[b+2]-surface[a+2]
+    const len=Math.sqrt(x*x+y*y+z*z+1e-14)
+    const k=weight[e]*Math.max(0,1-length[e]*(1-shrink)/len)
+    force[a]+=k*x;force[a+1]+=k*y;force[a+2]+=k*z
+    force[b]-=k*x;force[b+1]-=k*y;force[b+2]-=k*z
+   }
+   for(let k=0;k<inset.length;k++){
+    const i=inset[k],a=3*i
+    for(let j=0;j<3;j++)surface[a+j]+=inseamStep[i]*force[a+j]+.011*(target[3*k+j]-surface[a+j])
+    const d=(surface[a]-initial[a])*normal[a]+(surface[a+1]-initial[a+1])*normal[a+1]+(surface[a+2]-initial[a+2])*normal[a+2]
+    if(d<0)for(let j=a;j<a+3;j++)surface[j]-=d*normal[j]
+   }
+  }
+ }
  // Project a minimum signed area on the rest tangent plane. At the
  // saddle and finger tips thin triangles can otherwise turn inside out
- // when the independent panels are transferred onto the display mesh.
+ // when the fitted panel is transferred onto the display mesh.
  function preserveOrientation(surface){
   function move(i,x,y,z){
    const p=3*i
@@ -172,6 +210,7 @@ export function createSolver(vertices,indices,bodyCount,limit){
   const out=vertices.slice(),n=floats(count*3)
   // The same cut now runs from the chest around the pelvic turn.
   panel.apply(surface,out,bodyCount)
+  joinInseams(surface)
   preserveOrientation(surface)
   for(let t=0;t<limit;t+=3){
    const a=3*indices[t],b=3*indices[t+1],c=3*indices[t+2]

@@ -9,6 +9,8 @@ for n,m in [('asian-male-young',1),('universal-male-young-maxmuscle-averageweigh
  t=np.loadtxt('tools/source/'+n);v[t[:,0].astype(int)]+=t[:,1:]*m
 v=v[:f.max()+1]
 from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
+from scipy.spatial import cKDTree
 def smoothstep(x):
  t=np.clip(x,0,1);return t*t*(3-2*t)
 def graph(f,n):
@@ -39,7 +41,10 @@ v[:,2]+=.29
 x,y,z=v.T.copy();X=abs(x)
 # Rotate the upper arm rigidly around the shoulder. Blend across the
 # shoulder girdle only. The elbow uses its own local flexion axis.
-arm=smoothstep((X-1.51)/.58)*smoothstep((y-.65)/.94)
+# Below the armpit the arms of the unposed mesh are well clear of
+# the torso. A shoulder falloff based only on lateral distance also
+# rotates the greater trochanter and cuts a groove into the thigh.
+arm=np.where(y>4.5,smoothstep((X-1.51)/.58),((X>2.3)&(y>1.5)).astype(float))
 a=.536*arm
 u=1.99+(X-1.99)*np.cos(a)+(y-5.89)*np.sin(a)
 w=5.89+(y-5.89)*np.cos(a)-(X-1.99)*np.sin(a)
@@ -49,7 +54,7 @@ v[:,0]=np.sign(x)*u
 v[:,2]=.55+(z-.55)*np.cos(h)+(w-3.66)*np.sin(h)
 v[:,1]=3.66+(w-3.66)*np.cos(h)-(z-.55)*np.sin(h)
 # Slightly different elbow angles, relaxed fingertips and a small head turn.
-flex=smoothstep((.78-v[:,1])/.99)*smoothstep((abs(v[:,0])-2.25)/.46)
+flex=arm*smoothstep((.78-v[:,1])/.99)*smoothstep((abs(v[:,0])-2.25)/.46)
 v[:,0]-=np.sign(x)*flex*(.17+.09*(v[:,2]-1))
 # Relax the forearms towards the hips by rotating about the elbows.
 bend=(.152+.014*np.sign(x))*arm*smoothstep((4.02-v[:,1])/.92)
@@ -76,7 +81,8 @@ v[:,1]=1.37+dy*np.cos(a)-dz*np.sin(a)
 v[:,2]=1.34+dy*np.sin(a)+dz*np.cos(a)
 # Small shift of weight and outward rotation of the forward foot.
 # Hip and ankle weights are zero on the hand meshes.
-leg=smoothstep((.86-v[:,1])/1.17)*(1-smoothstep((X-2.0)/.56)*smoothstep((y-.05)/1.1))
+footZ=v[:,2].copy()
+leg=smoothstep((.86-v[:,1])/1.17)*(1-arm)
 left=leg*smoothstep(-v[:,0]/.55)
 right=leg*smoothstep(v[:,0]/.55)
 stride=smoothstep((.71-v[:,1])/6.65)
@@ -92,7 +98,11 @@ turn=.115*smoothstep((v[:,1]-6.58)/.86)
 x,z=v[:,0].copy(),v[:,2]-.66
 v[:,0]=np.cos(turn)*x+np.sin(turn)*z
 v[:,2]=.66+np.cos(turn)*z-np.sin(turn)*x
+v=np.column_stack([v,arm,footZ])
 for _ in range(2):v,f=subdiv(v,f)
+arm=v[:,3].copy()
+footZ=v[:,4].copy()
+v=v[:,:3].copy()
 x,y,z=v.T.copy();X=abs(x)
 front=smoothstep((z-.4)/.58)
 pec=gauss(((X-.72)/.91)**2)*gauss(((y-4.99-.17*X)/.73)**2)
@@ -108,15 +118,54 @@ support=gauss((along-.17)/.58)*gauss(x/.54)*smoothstep((outward+.55)/.36)
 support*=smoothstep((z-.25)/.48)*smoothstep((y-.34)/.48)
 v[:,1]-=.145*support
 v[:,2]+=.180*support
+# Shape the paired gluteal volumes on the body before fitting the suit.
+# Carry some of the mass down towards the upper hamstrings, preserving
+# the cleft and leaving the anterior pelvis and the leg opening alone.
+posterior=smoothstep((.18-z)/.54)*smoothstep((y-.26)/.61)
+glutes=(gauss((x-.60)/.63)+gauss((x+.60)/.63))*posterior
+belly=gauss((y-1.58-.18*(X-.6))/.79)
+v[:,2]-=.102*glutes*belly
+v[:,1]-=.046*glutes*gauss((y-1.24)/.65)
 # Relaxation of a stretched membrane with normal contact constraints.
 # Narrow fingers and individual toes need much smaller offsets.
 # Average tiny isolated surface details where elastic spans the chest.
 M=graph(f,len(v))
+# Spread the digits using connectivity, then diffuse each displacement
+# into the web along the mesh, without jumping across the gap.
+def spread_digits(region,ends,axis,offsets):
+ adj=M[region,:][:,region].tocsr()
+ tips=np.flatnonzero(ends[region])
+ count,labels=connected_components(adj[tips,:][:,tips],directed=False)
+ assert count==len(offsets)
+ centres=[axis[region[tips[labels==i]]].mean() for i in range(count)]
+ rank=np.argsort(np.argsort(centres))
+ spread=np.zeros(len(region))
+ fixed=np.array(offsets)[rank[labels]]
+ for _ in range(110):
+  spread[tips]=fixed
+  spread+=.66*(adj@spread-spread)
+ for _ in range(12):
+  spread+=.66*(adj@spread-spread)
+ return spread
+for side,angle in [(-1,-.12),(1,.29)]:
+ foot=np.where((y<-5.75)&(side*x>0)&(footZ>1.26))[0]
+ spread=spread_digits(foot,footZ>1.76,side*x,[-.052,-.026,0,.026,.052])
+ v[foot,0]+=side*np.cos(angle)*spread
+ v[foot,2]-=side*np.sin(angle)*spread
+ # At this level only the little finger is separate from the palm.
+ hand=np.where((arm>.9)&(side*x>0)&(y<1.1))[0]
+ v[hand,2]+=spread_digits(hand,y<.49,z,[-.026,0])
+# Fair the lumbar transition and the outer hip on the contact mesh.
+lumbar=gauss((y-3.10)/.55)*smoothstep((1.54-X)/.44)
+hip=gauss((y-1.34)/.87)*gauss((X-1.06)/.48)
+fair=posterior*np.maximum(lumbar,hip)
+for _ in range(19):
+ v[:,2]+=.57*fair*(M@v[:,2]-v[:,2])
 area=gauss(((abs(v[:,0])-.85)/.54)**2)*gauss(((v[:,1]-4.86)/.47)**2)*front
 for _ in range(24):
  v[:,2]+=.68*area*(M@v[:,2]-v[:,2])
 x,y,z=v.T;X=abs(x)
-digits=np.maximum(smoothstep((-5.8-y)/.54),smoothstep((X-1.76)/.29)*smoothstep((2.3-y)/.8)*smoothstep((y+.7)/.55))
+digits=np.maximum(smoothstep((-5.8-y)/.54),arm*smoothstep((2.3-y)/.8)*smoothstep((y+.7)/.55))
 # Distribute the very short edges of the nail beds and pelvic saddle
 # over the surrounding contact mesh before adding cloth thickness.
 saddle=gauss(x/.22)*gauss((y-.94)/.29)*gauss((z-.37)/.54)
@@ -132,11 +181,36 @@ n=normals(v,f);M=graph(f,len(v))
 offset_normal=n.copy()
 for _ in range(5):
  offset_normal+=.6*blend*(M@offset_normal-offset_normal)
+# In a narrow fold, limit the shell offset to a fraction of the distance
+# to the local medial axis. The tangent ball must not hit the opposite
+# wall of a finger web or the armpit. Average the bound over neighbours.
+bound=offset[:,0].copy()
+for fold in [(arm>.99)&(y<.9), (y<-5.8)&(footZ>1.35), axilla>.05]:
+ ids=np.flatnonzero(fold)
+ search=2*bound[ids].max()/.67
+ pairs=cKDTree(v[ids]).query_pairs(search,output_type='ndarray')
+ for block in range(0,len(pairs),100000):
+  p,q=ids[pairs[block:block+100000]].T
+  for i,j in [(p,q),(q,p)]:
+   delta=v[j]-v[i]
+   dot=np.sum(delta*offset_normal[i],axis=1)
+   radius=np.sum(delta*delta,axis=1)/(2*np.maximum(1e-9,dot))
+   np.minimum.at(bound,i,.67*radius)
+for _ in range(6):bound=np.minimum(bound,M@bound)
+for _ in range(5):bound+=.4*(M@bound-bound)
+offset[:,0]=np.minimum(offset[:,0],bound)
 lo=v+offset_normal*offset
 # Even the inflated contact envelope at the nail folds and in the
 # axilla where a direct offset can locally intersect its neighbours.
 for _ in range(12):
  lo+=.5*blend*(M@lo-lo)
+# Set both heel and forefoot on the studio floor, preserving the arch.
+for side in (-1,1):
+ sole=(side*lo[:,0]>0)&(lo[:,1]<-6.25)
+ heel=lo[sole&(footZ<.50),1].min()
+ ball=lo[sole&(footZ>1.05),1].min()
+ base=heel+(ball-heel)*smoothstep((footZ[sole]-.50)/.55)
+ lo[sole,1]+=(-6.75-base)*smoothstep((-6.25-lo[sole,1])/.42)
 n=normals(lo,f)
 hi=lo
 # Closed hood from a smoothed distance field of the head
@@ -188,7 +262,6 @@ cap=np.full(columns,pole)
 hood=np.vstack([hood,np.stack([rows[-1],other[-1],cap,cap],axis=1)])
 # Cut the opening down to the hollow at centre front and rise gently
 # to the shoulder and nape. Walk the actual free edges in winding order.
-from scipy.spatial import cKDTree
 def neckline(phi):
  c=np.cos(phi)
  return 6.956-.255*c-.225*c*c

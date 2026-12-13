@@ -1,59 +1,48 @@
-import {widths,seatWidths,cuttingWidth} from './pattern.js'
-// The cut panels share a contact chart and a spring law. The seat is
-// viewed from behind, so reverse both horizontal and depth axes.
+import {widths,cuttingWidth,hipY,hipZ} from './pattern.js'
+
+// A single mesh from the back through the gusset and up to the chest.
+// The shared rows under the pelvis are free, including the centre line.
+// h measures arc length around a unit-radius half cylinder between two
+// vertical planes. Only contact lookup and transfer use these coordinates.
 export function fittedPanels(vertices,indices,limit){
- const front=membrane(vertices,indices,limit,widths,55,130,false)
- const seat=membrane(vertices,indices,limit,seatWidths,41,65,true)
- return {
-  solve(tension,type){front.solve(tension,type);seat.solve(tension,type)},
-  apply(pos,out,count){front.apply(pos,out,count);seat.apply(pos,out,count)}
- }
-}
-function membrane(vertices,indices,limit,pattern,cols,lines,rear){
+ const pattern=widths,cols=49,lines=211
  const min=pattern[0][0],max=pattern.at(-1)[0]
  const spacing=(max-min)/(lines-1)
- const sign=rear?-1:1
- const depthAt=i=>rear?.68-vertices[13*i+2]:vertices[13*i+2]
- const toWorld=z=>rear?.68-z:z
- const scale=50, width=193, rows=365, size=width*rows
- const obstacle=new Float32Array(size), sheet=new Float32Array(size)
- const gx=i=>sign*vertices[i*13]*scale+(width-1)/2
- // Turn the projection under the pelvis. The lower chart uses y+z,
- // so it stays single valued where an ordinary front view goes vertical.
- // This is only a coordinate change. All forces use 3D world distances.
+ const end=Math.PI/2
+ const rowAt=(y,z)=>y<hipY?Math.atan2(z-hipZ,hipY-y):Math.sign(z-hipZ)*(end+y-hipY)
+ const depth=(y,z)=>y<hipY?Math.hypot(y-hipY,z-hipZ):Math.abs(z-hipZ)
+ const worldY=(h,r)=>hipY+(Math.abs(h)<end?-r*Math.cos(h):Math.abs(h)-end)
+ const worldZ=(h,r)=>hipZ+r*(Math.abs(h)<end?Math.sin(h):Math.sign(h))
+ const scale=50, width=193, rows=Math.ceil((max-min+1)*scale), size=width*rows
+ const gridY=h=>(h-min+.5)*scale
  const ramp=t=>t<=0?0:t>=1?1:t*t*(3-2*t)
- const turn=y=>ramp((2.45-y)/1.10)
- const rowAt=(y,z)=>y+turn(y)*(z-1.35)
- const rowSlope=(y,z)=>{
-  const t=(2.45-y)/1.10
-  return t<=0||t>=1?1:1-6*t*(1-t)*(z-1.35)/1.10
+ const obstacle=new Float32Array(size), sheet=new Float32Array(size)
+ const centre=(width-1)/2
+ const gx=i=>vertices[13*i]*scale+centre
+ const gy=new Float64Array(vertices.length/13),radii=new Float64Array(gy.length)
+ for(let i=0;i<gy.length;i++){
+  const y=vertices[13*i+1],z=vertices[13*i+2]
+  gy[i]=gridY(rowAt(y,z))
+  radii[i]=depth(y,z)
  }
- function worldY(h,z){
-  if(h>=2.45)return h
-  let y=h+turn(h)*(1.35-z)
-  for(let k=0;k<4;k++)y-=(rowAt(y,z)-h)/Math.max(.3,rowSlope(y,z))
-  return y
- }
- const gridY=h=>(h+.55)*scale
- const gy=i=>gridY(rowAt(vertices[i*13+1],depthAt(i)))
  for(let t=0;t<limit;t+=3){
   const i=indices[t],j=indices[t+1],k=indices[t+2]
-  const ax=gx(i),ay=gy(i),bx=gx(j),by=gy(j),cx=gx(k),cy=gy(k)
+  const ax=gx(i),ay=gy[i],bx=gx(j),by=gy[j],cx=gx(k),cy=gy[k]
   const det=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax)
-  if(det<=1e-8)continue
+  // Exclude back faces and triangles crossing the chart cut at the sides.
+  if(det<=1e-8||Math.max(ay,by,cy)-Math.min(ay,by,cy)>scale)continue
   const x0=Math.max(0,Math.ceil(Math.min(ax,bx,cx))),x1=Math.min(width-1,Math.max(ax,bx,cx))
   const y0=Math.max(0,Math.ceil(Math.min(ay,by,cy))),y1=Math.min(rows-1,Math.max(ay,by,cy))
   for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){
    const b=((x-ax)*(cy-ay)-(y-ay)*(cx-ax))/det
    const c=((bx-ax)*(y-ay)-(by-ay)*(x-ax))/det
    if(b< -1e-6||c< -1e-6||b+c>1.000001)continue
-   const z=(1-b-c)*depthAt(i)+b*depthAt(j)+c*depthAt(k)
+   const z=(1-b-c)*radii[i]+b*radii[j]+c*radii[k]
    const idx=y*width+x
    obstacle[idx]=Math.max(obstacle[idx],z)
   }
  }
  // One flat pattern. Each row spans both halves without a centre seam.
-
  const halfWidth=cuttingWidth(pattern)
  const N=cols*lines
  const xy=new Float32Array(2*N), P=new Float32Array(3*N)
@@ -64,7 +53,7 @@ function membrane(vertices,indices,limit,pattern,cols,lines,rear){
   links.push(i*3,j*3,xy[2*i]-xy[2*j],xy[2*i+1]-xy[2*j+1],k)
  }
  function sample(x,y){
-  const u=x*scale+(width-1)/2,v=gridY(y)
+  const u=x*scale+centre,v=gridY(y)
   const idx=Math.floor(u)+Math.floor(v)*width
   const s=u%1,t=v%1
   return (1-t)*((1-s)*obstacle[idx]+s*obstacle[idx+1])+t*((1-s)*obstacle[idx+width]+s*obstacle[idx+width+1])
@@ -74,16 +63,16 @@ function membrane(vertices,indices,limit,pattern,cols,lines,rear){
  // tributary width / rest length and limit the explicit integration step.
  for(let r=0;r<lines;r++){
   const h=min+r*spacing
-  const ratio=spacing*(h<1.24?.78:1)*(cols-1)/(2*halfWidth(h))
+  const ratio=spacing*(cols-1)/(2*halfWidth(h))
   aspect[r]=ratio
   dt[r]=.410/(ratio+1/ratio)
  }
  for(let r=0;r<lines;r++)for(let c=0;c<cols;c++){
   const h=min+r*spacing
   const i=r*cols+c,x=(2*c/(cols-1)-1)*halfWidth(h),z=sample(x,h)
-  // Convert the diagonal chart to a longitudinal flat cutting length.
-  xy[2*i]=x;xy[2*i+1]=h+(.22*Math.max(0,1.24-h))
-  P[3*i]=x;P[3*i+1]=worldY(h,z);P[3*i+2]=z
+  // Extra warp length at the back rise lets the weft span the seat.
+  xy[2*i]=x;xy[2*i+1]=h+.31*(Math.max(-1.54,Math.min(-.12,h))+.12)
+  P[3*i]=x;P[3*i+1]=worldY(h,z);P[3*i+2]=worldZ(h,z)
   if(c)link(i,i-1,1)
   if(r)link(i,i-cols,2)
   if(r&&c){link(i,i-cols-1,3);link(i-1,i-cols,3)}
@@ -121,19 +110,22 @@ function membrane(vertices,indices,limit,pattern,cols,lines,rear){
     }
     // Project penetration along the local obstacle gradient. The material
     // is free to slip in x and y, including across the sternum.
-    const x=P[p],y=P[p+1],z=P[p+2],h=rowAt(y,z),depth=sample(x,h)
-    if(z<depth){
-     // Gradient of z - obstacle(x, rowAt(y,z)) in world coordinates.
+    const x=P[p],y=P[p+1],z=P[p+2],h=rowAt(y,z),radius=depth(y,z)
+    const contact=sample(x,h)
+    if(radius<contact){
+     // Gradient of radius - contact(x,h), expressed in world coordinates.
      const nx=(sample(x-.01,h)-sample(x+.01,h))*50
      const dh=(sample(x,h-.01)-sample(x,h+.01))*50
-     const ny=dh*rowSlope(y,z),nz=1+dh*turn(y)
-     const den=nx*nx+ny*ny+nz*nz+1e-8,delta=(depth-z)/den
+     const ry=y<hipY?(y-hipY)/radius:0,rz=(z-hipZ)/radius
+     const speed=y<hipY?1/radius:1
+     const ny=ry+dh*rz*speed,nz=rz-dh*ry*speed
+     const den=nx*nx+ny*ny+nz*nz+1e-8,delta=(contact-radius)/den
      P[p]+=nx*delta;P[p+1]+=ny*delta;P[p+2]+=nz*delta
      const row=rowAt(P[p+1],P[p+2])
      const next=sample(P[p],row)
-     if(P[p+2]<next){
-      P[p+2]=next
+     if(depth(P[p+1],P[p+2])<next){
       P[p+1]=worldY(row,next)
+      P[p+2]=worldZ(row,next)
      }
      const vn=Math.min(0,(V[p]*nx+V[p+1]*ny+V[p+2]*nz)/den)
      V[p]-=vn*nx;V[p+1]-=vn*ny;V[p+2]-=vn*nz
@@ -142,10 +134,12 @@ function membrane(vertices,indices,limit,pattern,cols,lines,rear){
   }
   // Transfer the independently simulated sheet to the dense render mesh.
   cloth.fill(0)
+  const radius=new Float32Array(N)
+  for(let i=0;i<N;i++)radius[i]=depth(P[i*3+1],P[i*3+2])
   function splat(i,j,k){
-   const ax=P[i]*scale+96,ay=gridY(rowAt(P[i+1],P[i+2]))
-   const bx=P[j]*scale+96,by=gridY(rowAt(P[j+1],P[j+2]))
-   const cx=P[k]*scale+96,cy=gridY(rowAt(P[k+1],P[k+2]))
+   const ax=P[i]*scale+centre,ay=gridY(rowAt(P[i+1],P[i+2]))
+   const bx=P[j]*scale+centre,by=gridY(rowAt(P[j+1],P[j+2]))
+   const cx=P[k]*scale+centre,cy=gridY(rowAt(P[k+1],P[k+2]))
    const det=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax)
    if(det<=0)return
    for(let y=Math.ceil(Math.min(ay,by,cy));y<=Math.max(ay,by,cy);y++)
@@ -153,7 +147,7 @@ function membrane(vertices,indices,limit,pattern,cols,lines,rear){
      const b=((x-ax)*(cy-ay)-(y-ay)*(cx-ax))/det
      const c=((bx-ax)*(y-ay)-(by-ay)*(x-ax))/det
      if(b>=-1e-5&&c>=-1e-5&&b+c<=1.00001)
-      cloth[y*width+x]=(1-b-c)*P[i+2]+b*P[j+2]+c*P[k+2]
+      cloth[y*width+x]=(1-b-c)*radius[i/3]+b*radius[j/3]+c*radius[k/3]
     }
   }
   for(let r=1;r<lines;r++)for(let c=1;c<cols;c++){
@@ -164,24 +158,24 @@ function membrane(vertices,indices,limit,pattern,cols,lines,rear){
  }
  function apply(pos,out,count){
   for(let i=0;i<count;i++){
-   const p=13*i,a=3*i,x=gx(i),y=gy(i),z=depthAt(i)
-   if(x<1||x>=width-2||y<1||y>=rows-2||z<=.04)continue
-   const Y=vertices[p+1],h=rowAt(Y,z)
+   const p=13*i,a=3*i,x=gx(i),y=gy[i],r=radii[i]
+   if(x<1||x>=width-2||y<1||y>=rows-2||r<=.04)continue
+   const Y=vertices[p+1],Z=vertices[p+2],h=rowAt(Y,Z)
    if(h<min||h>max)continue
-   // Only apply to the outward-facing branch of the contact envelope.
-   const facing=sign*vertices[p+5]*rowSlope(Y,z)-vertices[p+4]*turn(Y)
-   const side=halfWidth(h)-Math.abs(vertices[p])
-   const mix=ramp(facing/.24)*ramp((z-.04-.64*(1-turn(Y)))/.27)
-     *ramp(side/Math.min(.14,.53*halfWidth(h)))*ramp((h-min)/.23)*ramp((max-h)/.17)
+   // Only displace the outward-facing side of the contact envelope.
+   const facing=(vertices[p+5]*(Z-hipZ)+vertices[p+4]*Math.min(Y-hipY,0))/r
+   const span=halfWidth(h),side=span-Math.abs(vertices[p])
+   const mix=ramp(facing/.145)*ramp((r-.22)/.30)
+     *ramp(side/Math.min(.21,.23*span))*ramp((h-min)/.63)*ramp((max-h)/.17)
    if(!mix)continue
    const idx=Math.floor(y)*width+Math.floor(x),u=x%1,v=y%1
-   const depth=(1-v)*((1-u)*sheet[idx]+u*sheet[idx+1])+v*((1-u)*sheet[idx+width]+u*sheet[idx+width+1])
-   const target=Math.max(z,depth)
+   const d=(1-v)*((1-u)*sheet[idx]+u*sheet[idx+1])+v*((1-u)*sheet[idx+width]+u*sheet[idx+width+1])
+   const target=Math.max(r,d)
    pos[a]+=mix*(vertices[p]-pos[a])
    pos[a+1]+=mix*(worldY(h,target)-pos[a+1])
-   pos[a+2]+=mix*(toWorld(target)-pos[a+2])
+   pos[a+2]+=mix*(worldZ(h,target)-pos[a+2])
    // Avoid retaining skin cavity shadows on fabric suspended above them.
-   out[p+12]+=mix*ramp((target-z)/.026)*(1-out[p+12])
+   out[p+12]+=mix*ramp((target-r)/.026)*(1-out[p+12])
   }
  }
  return {solve,apply}
