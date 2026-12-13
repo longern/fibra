@@ -1,6 +1,10 @@
 import {setup} from './render.js'
+import {initWorkspace} from './workspace.js'
 const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)]
 const paths={
+ cube:'M12 2 3 7v10l9 5 9-5V7L12 2ZM3 7l9 5 9-5M12 12v10',
+ down:'M6 9l6 6 6-6',
+ exit:'M9 3v6H3m12-6v6h6M9 21v-6H3m12 6v-6h6',
  light:'M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5',
  camera:'M3 7h4l2-3h6l2 3h4v13H3z M16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
  shirt:'M14.5 4a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M3 8l6 1v5L7 22m14-14-6 1v5l2 8M9 9h6',
@@ -37,6 +41,7 @@ function setPart(i){
 }
 function setFabric(i){
  const [,gloss,tension]=fabrics[i]
+ $('#sample').style.backgroundImage='url(./f'+i+'.webp)'
  state.type=i;select('#fabrics button',i)
  for(const [key,value] of Object.entries({gloss,tension})){
   const slider=$('#'+key);slider.value=value
@@ -45,6 +50,7 @@ function setFabric(i){
  }
 }
 function setColor(i,name,c){
+ $('#chip').style.backgroundColor=c
  select('#colors>*',i)
  $('#colorname').textContent=name
  state.color=c.slice(1).match(/../g).map(h=>parseInt(h,16)/255)
@@ -61,10 +67,11 @@ $('#colors').insertAdjacentHTML('beforeend','<span><input aria-label="自定义�
 $('#colors input').oninput=e=>setColor(7,e.target.value.toUpperCase(),e.target.value)
 all('.parts button').forEach((b,i)=>b.onclick=()=>setPart(i))
 all('.view').forEach((b,i)=>b.onclick=()=>{stop();select('.view',i);state.angle=i*Math.PI/2;state.tilt=part===3?.49:.02;render()})
-function stop(){const wasSpinning=spin;spin=false;cancelAnimationFrame(frame);$('#spin').classList.remove('active');if(wasSpinning)render()}
+function stop(){const wasSpinning=spin;spin=false;cancelAnimationFrame(frame);$('#spin').classList.remove('active');$('#spin').setAttribute('aria-pressed','false');if(wasSpinning)render()}
 $('#spin').onclick=()=>{
  if(spin)return stop()
  spin=true;select('.view',-1);$('#spin').classList.add('active')
+ $('#spin').setAttribute('aria-pressed','true')
  let last=performance.now()
  function animate(t){state.angle+=(t-last)*.00052;last=t;render(true);frame=requestAnimationFrame(animate)}
  frame=requestAnimationFrame(animate)
@@ -79,7 +86,7 @@ $('#reset').onclick=()=>{setStudio(0);if(state.gaps)$("#gap").click();setFabric(
 $('#reset').click();setPart(0)
 $('#home').onclick=()=>setPart(part)
 const stage=$('#stage')
-$('#full').onclick=()=>document.fullscreenElement?document.exitFullscreen():stage.requestFullscreen()
+initWorkspace(stage,state)
 function zoom(r,from=[0,0],to=from){
  const old=state.zoom
  state.zoom=Math.max(views[part][3]*.8,Math.min(22,old*r))
@@ -126,5 +133,17 @@ $('#save').onclick=()=>{
 }
 try{
  draw=await setup();render();$('#loading').textContent='正在计算布料形状…'
- new ResizeObserver(()=>render()).observe(stage)
+ let lastWidth=0,lastHeight=0
+ new ResizeObserver(()=>{
+  // Keep the same part of the garment at the centre after a tray resize.
+  const width=stage.clientWidth,height=stage.clientHeight
+  if(!width||!height)return
+  const aspect=state.compact&&part===0 ? .43 : .56
+  if(lastWidth){
+   const ratio=Math.min(height,width/aspect)/Math.min(lastHeight,lastWidth/aspect)
+   state.panX*=ratio;state.panY*=ratio
+  }
+  lastWidth=width;lastHeight=height
+  render()
+ }).observe(stage)
 }catch(err){console.error(err);$('#loading').textContent='无法初始化 3D 渲染，请启用硬件加速'}

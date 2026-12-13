@@ -24,12 +24,16 @@ async function gpu([vertices,indices,count,,,proxy],lost){
  const format=navigator.gpu.getPreferredCanvasFormat()
  const shader=device.createShaderModule({code:wgsl})
  const buffers=[{arrayStride:52,attributes:[0,1,2,3,4].map(i=>({shaderLocation:i,offset:i*12,format:i===4?'float32':'float32x3'}))}]
- const [pipeline,shadowPipeline]=await Promise.all([
-  device.createRenderPipelineAsync({
-   layout:'auto',vertex:{module:shader,entryPoint:'vs',buffers},
-   fragment:{module:shader,entryPoint:'fs',targets:[{format}]},
-   depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'}
-  }),
+ // WebGPU supports one or four coverage samples. Resolve only the visible
+ // pass when stationary, keeping interaction and shadow maps single-sampled.
+ const scene=count=>device.createRenderPipelineAsync({
+  layout:'auto',vertex:{module:shader,entryPoint:'vs',buffers},
+  fragment:{module:shader,entryPoint:'fs',targets:[{format}]},
+  multisample:{count},
+  depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'}
+ })
+ const [preview,still,shadowPipeline]=await Promise.all([
+  scene(1),scene(4),
   device.createRenderPipelineAsync({
    layout:'auto',vertex:{module:shader,entryPoint:'caster',buffers},
    depthStencil:{format:'depth16unorm',depthWriteEnabled:true,depthCompare:'less'}
@@ -52,19 +56,24 @@ async function gpu([vertices,indices,count,,,proxy],lost){
  const floorMap=device.createTexture({format:'rgba8unorm',size:[floorSize,floorSize*2],usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST})
  const linear=device.createSampler({minFilter:'linear',magFilter:'linear'})
  const shadowGroup=device.createBindGroup({layout:shadowPipeline.getBindGroupLayout(0),entries:[lightEntry]})
- const group=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[
+ const bind=pipeline=>device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[
   {binding:0,resource:{buffer:ub}},lightEntry,{binding:2,resource:shadows.createView()},{binding:3,resource:sampler},
   {binding:4,resource:floorMap.createView()},{binding:5,resource:linear}
  ]})
- let depth,dirty=true
- return (values,update,ground)=>{
+ const fastGroup=bind(preview),stillGroup=bind(still)
+ let depth,color,dirty=true
+ return (values,update,ground,moving)=>{
   if(update){
    device.queue.writeBuffer(vb,0,update)
    device.queue.writeTexture({texture:floorMap},ground,{bytesPerRow:4*floorSize},[floorSize,floorSize*2])
    dirty=true
   }
-  if(depth?.width!==canvas.width||depth?.height!==canvas.height){
-   depth?.destroy();depth=device.createTexture({format:'depth24plus',size:size(),usage:GPUTextureUsage.RENDER_ATTACHMENT})
+  const sampleCount=moving?1:4
+  if(depth?.width!==canvas.width||depth?.height!==canvas.height||depth?.sampleCount!==sampleCount){
+   depth?.destroy();color?.destroy()
+   const target={size:size(),sampleCount,usage:GPUTextureUsage.RENDER_ATTACHMENT}
+   depth=device.createTexture({...target,format:'depth24plus'})
+   color=moving?null:device.createTexture({...target,format})
   }
   device.queue.writeBuffer(ub,0,values)
   const cmd=device.createCommandEncoder()
@@ -78,8 +87,15 @@ async function gpu([vertices,indices,count,,,proxy],lost){
    })
    dirty=false
   }
-  const pass=cmd.beginRenderPass({colorAttachments:[{view:ctx.getCurrentTexture().createView(),loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0]}],depthStencilAttachment:{view:depth.createView(),depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'discard'}})
-  pass.setPipeline(pipeline);pass.setBindGroup(0,group);pass.setVertexBuffer(0,vb);pass.setIndexBuffer(ib,'uint32');pass.drawIndexed(count);pass.end()
+  const screen=ctx.getCurrentTexture().createView()
+  const attachment=color?{view:color.createView(),resolveTarget:screen,storeOp:'discard'}:{view:screen,storeOp:'store'}
+  const pass=cmd.beginRenderPass({
+   colorAttachments:[{...attachment,loadOp:'clear',clearValue:[0,0,0,0]}],
+   depthStencilAttachment:{view:depth.createView(),depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'discard'}
+  })
+  pass.setPipeline(moving?preview:still)
+  pass.setBindGroup(0,moving?fastGroup:stillGroup)
+  pass.setVertexBuffer(0,vb);pass.setIndexBuffer(ib,'uint32');pass.drawIndexed(count);pass.end()
   device.queue.submit([cmd.finish()])
  }
 }
@@ -159,7 +175,7 @@ export async function setup(){
   if(!response.ok)throw Error('Mesh unavailable: '+name)
   return response.arrayBuffer()
  })))
- let draw,last,id=0,settings,ground
+ let draw,last,id=0,settings,ground,inMotion=false
  const loading=document.querySelector("#loading")
  if(loading)canvas.style.visibility="hidden"
  const worker=new Worker(new URL('./worker.js',import.meta.url),{type:'module'})
@@ -169,7 +185,7 @@ export async function setup(){
   if(data.id!==id)return
   mesh[0].set(data.buffer)
   ground=data.ground
-  draw(last,data.buffer,ground)
+  draw(last,data.buffer,ground,inMotion)
   canvas.style.visibility="visible"
   if(loading)loading.hidden=true
   status.textContent='已完成'
@@ -183,7 +199,7 @@ export async function setup(){
   document.querySelector('#engine').textContent='WebGL 2';if(ground)draw(last,mesh[0],ground)
  }
  try{draw=await gpu(mesh,recover)}catch(e){console.warn(e);draw=webgl(mesh);document.querySelector('#engine').textContent='WebGL 2'}
- return ({angle,tilt,zoom,color,type,gloss,tension,height,cx,cz,gaps,baseZoom=zoom,panX=0,panY=0,studio=0,moving=false})=>{
+ return ({angle,tilt,zoom,color,type,gloss,tension,height,cx,cz,gaps,baseZoom=zoom,panX=0,panY=0,studio=0,moving=false,compact=false})=>{
   if(settings!==type+'_'+tension){
    settings=type+'_'+tension
    status.textContent='计算中…'
@@ -196,12 +212,16 @@ export async function setup(){
   const w=Math.round(canvas.clientWidth*d),h=Math.round(canvas.clientHeight*d)
   if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}
   camera.aspect=w/h
-  const distance=(baseZoom<1.5&&h/d<550?53:47.9)*Math.max(1,.56/camera.aspect)/baseZoom
+  const mobileFigure=compact&&baseZoom<1.5
+  if(mobileFigure)height=1.42
+  const distance=mobileFigure?44*Math.max(1,.43/camera.aspect):
+   (baseZoom<1.5&&h/d<550?53:47.9)*Math.max(1,.56/camera.aspect)/baseZoom
   camera.zoom=zoom/baseZoom
   camera.setViewOffset(w,h,-panX*d,-panY*d,w,h)
   camera.position.set(cx+distance*Math.sin(angle),height+tilt*distance,cz+distance*Math.cos(angle))
   camera.lookAt(cx,height,cz);camera.updateMatrixWorld();camera.updateProjectionMatrix()
   last=new Float32Array([...camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse).elements,...camera.position.toArray(),1,...color,1,type,gloss,moving?0:1,gaps?1:0,...powers[studio]])
-  if(ground)draw(last)
+  inMotion=moving
+  if(ground)draw(last,null,null,moving)
  }
 }
