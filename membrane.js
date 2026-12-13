@@ -70,8 +70,9 @@ export function fittedPanels(vertices,indices,limit){
  for(let r=0;r<lines;r++)for(let c=0;c<cols;c++){
   const h=min+r*spacing
   const i=r*cols+c,x=(2*c/(cols-1)-1)*halfWidth(h),z=sample(x,h)
-  // Extra warp length at the back rise lets the weft span the seat.
-  xy[2*i]=x;xy[2*i+1]=h+.31*(Math.max(-1.54,Math.min(-.12,h))+.12)
+  // Add 55 mm along the back rise before negative ease. Keep this
+  // allowance in the shared flat pattern for all four textiles.
+  xy[2*i]=x;xy[2*i+1]=h+.39*(Math.max(-1.54,Math.min(-.12,h))+.12)
   P[3*i]=x;P[3*i+1]=worldY(h,z);P[3*i+2]=worldZ(h,z)
   if(c)link(i,i-1,1)
   if(r)link(i,i-cols,2)
@@ -79,10 +80,9 @@ export function fittedPanels(vertices,indices,limit){
  }
  const initial=P.slice(),edges=new Float32Array(links),K=new Float32Array(links.length/5),rest=K.slice()
  let previous=''
- function solve(tension,type){
+ function* solve(tension,type){
   const key=tension+':'+type
   if(key===previous)return
-  previous=key
   const weft=[1.16,.95,1.03,.83][type],warp=[.94,1.06,.76,.92][type]
   const cutX=.958-.19*tension,cutY=.966-.07*tension
   for(let e=0,t=0;e<edges.length;e+=5,t++){
@@ -91,8 +91,16 @@ export function fittedPanels(vertices,indices,limit){
    K[t]=edges[e+4]===3?.24:edges[e+4]===1?weft*ratio:warp/ratio
   }
   P.set(initial);V.fill(0)
+  for(let i=0;i<12;i++){
+   integrate(40)
+   yield
+  }
+  transfer()
+  previous=key
+ }
+ function integrate(steps){
   // Damped explicit integration. Fixed perimeter, free interior nodes.
-  for(let step=0;step<480;step++){
+  for(let step=0;step<steps;step++){
    F.fill(0)
    for(let e=0,t=0;e<edges.length;e+=5,t++){
     const i=edges[e],j=edges[e+1]
@@ -132,7 +140,10 @@ export function fittedPanels(vertices,indices,limit){
     }
    }
   }
-  // Transfer the independently simulated sheet to the dense render mesh.
+ }
+ // Transfer only completed panels. Abandoned batches leave the last
+ // finished sheet intact, including its cache key.
+ function transfer(){
   cloth.fill(0)
   const radius=new Float32Array(N)
   for(let i=0;i<N;i++)radius[i]=depth(P[i*3+1],P[i*3+2])

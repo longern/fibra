@@ -1,6 +1,7 @@
 import {readFileSync} from 'node:fs'
 import assert from 'node:assert/strict'
 import {createSolver} from './elastic.js'
+import {textiles} from './shell.js'
 import {cutSleeves} from './sleeve.js'
 import {checkCrossings} from './check-crossings.mjs'
 import {floorY} from './studio.js'
@@ -94,6 +95,14 @@ checkLimbs(vertices,0)
 checkHips(vertices,0)
 checkCrossings(vertices,indices,bodyIndices,0)
 function checkSurface(fitted){
+ for(let p=0;p<fitted.length;p+=13){
+  let gap=0
+  for(let k=0;k<3;k++)gap+=(fitted[p+6+k]-vertices[p+k])*vertices[p+9+k]
+  assert(gap>=-.00001,'cloth penetrated a local contact plane')
+  assert(fitted[p+7]>=floorY-.00001,'cloth penetrated the floor')
+  assert(Math.abs(Math.hypot(fitted[p+9],fitted[p+10],fitted[p+11])-1)<.00001,'invalid cloth normal')
+  assert(Math.abs(solver.height[p/13]-Math.max(0,gap))<.000001,'incorrect contact height')
+ }
  checkLimbs(fitted,6)
  checkHips(fitted,6)
  checkCrossings(fitted,indices,bodyIndices,6)
@@ -177,8 +186,27 @@ function checkGloves(fitted){
  peak.forEach((h,k)=>assert(h>(k<6 ? .5 : .05),'fabric collapsed into a nail fold'))
  return Array.from(peak,h=>Number(h.toFixed(3)))
 }
+// With the same sewn shape, prestrain and contact planes, remove just
+// flexural rigidity. Every region of the connected shell must respond.
+function checkBending(fitted){
+ const free=solver.result({...textiles[0],bend:0})
+ const peak={}
+ for(let i=0;i<vertexCount;i++){
+  const p=i*13,y=vertices[p+1]
+  const region=i>=bodyCount?'hood':pattern.arm[i]?(y<1.45?'gloves':'sleeves'):
+   y>4?'chest':y>2?'waist':y>.3?'hips':y> -5.8?'legs':'feet'
+  const d=100*Math.hypot(fitted[p+6]-free[p+6],fitted[p+7]-free[p+7],fitted[p+8]-free[p+8])
+  peak[region]=Math.max(peak[region]??0,d)
+ }
+ console.log({bendResponseMm:peak})
+ assert.equal(Object.keys(peak).length,8)
+ for(const [region,d] of Object.entries(peak))assert(d>.00001&&d<2,'lost or unstable bending in '+region)
+}
 let reference
-for(const [type,t] of [[0,0],[0,1],[0,.72],[1,.6],[2,.47],[3,.54],[0,0]]){
+const settings=process.argv.includes('--limits')
+ ?textiles.flatMap((_,type)=>[[type,0],[type,1]])
+ :[[0,0],[0,1],[0,.72],[1,.6],[2,.47],[3,.54],[0,0]]
+for(const [type,t] of settings){
  solver.advance(t,type,120)
  const fitted=solver.result()
  if(type===0&&t===0){
@@ -199,4 +227,5 @@ for(const [type,t] of [[0,0],[0,1],[0,.72],[1,.6],[2,.47],[3,.54],[0,0]]){
  console.log({type,t,...checkSurface(fitted),hoodMm:hood.toFixed(2),chestMm:chest.toFixed(2),navelMm:navel.toFixed(2),fingerGapMm:checkGloves(fitted)})
  assert(chest>5 && chest<16,'front panel must span the sternum')
  assert(navel>1,'front panel must span the navel')
+ if(type===0&&t===.72)checkBending(fitted)
 }

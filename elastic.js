@@ -1,7 +1,8 @@
 import {fittedPanels} from './membrane.js'
 import {cutSleeves,sleeveEdge,sewnEdge} from './sleeve.js'
-import {fingerEdge,settleFingers} from './fingers.js'
-// The remaining shell uses damped 3D springs and local tangent-plane contact.
+import {createShell,textiles} from './shell.js'
+import {fingerEdge} from './fingers.js'
+// Fit the panels and seams, then equilibrate the continuous shell.
 export function createSolver(vertices,indices,bodyCount,limit,sleeves=cutSleeves(vertices,indices,limit)){
  const count=vertices.length/13
  const panel=fittedPanels(vertices,indices,limit)
@@ -9,7 +10,10 @@ export function createSolver(vertices,indices,bodyCount,limit,sleeves=cutSleeves
  const pos=floats(3*count),normal=floats(3*count)
  const height=floats(count),velocity=floats(3*count),force=floats(3*count)
  const mobility=floats(count),degree=floats(count),collar=floats(count),neck=floats(count)
- const edges=new Int32Array(limit*2),length=floats(limit),weight=floats(limit),takeup=floats(limit)
+ // Each perimeter edge is incident on two cells. Keep a single spring
+ // with the combined stiffness, plus the shear diagonals of the quads.
+ const capacity=Math.ceil(2*limit/3)
+ const edges=new Int32Array(capacity*2),length=floats(capacity),weight=floats(capacity),takeup=floats(capacity)
  let total=0
  for(let i=0;i<count;i++){
   const p=i*13
@@ -79,29 +83,31 @@ export function createSolver(vertices,indices,bodyCount,limit,sleeves=cutSleeves
   weight[total++]=k
   degree[i]+=k;degree[j]+=k
  }
+ function perimeter(i,j){if(i<j)spring(i,j,1)}
  for(let k=0;k<limit/2;k+=3){
   const a=indices[k],b=indices[k+1],c=indices[k+2],d=indices[k+limit/2+2]
   // The curved seam and crown use three-sided cells.
-  if(c===d){spring(a,b,.5);spring(b,c,.5);spring(c,a,.5);continue}
-  // Two faces share each perimeter spring. Diagonals resist shear.
-  spring(a,b,.5);spring(b,c,.5);spring(c,d,.5);spring(d,a,.5)
+  if(c===d){perimeter(a,b);perimeter(b,c);perimeter(c,a);continue}
+  // The closed mesh visits each perimeter edge in both directions.
+  perimeter(a,b);perimeter(b,c);perimeter(c,d);perimeter(d,a)
   spring(a,c,.32);spring(b,d,.32)
  }
  const initial=pos.slice()
+ const settle=createShell(indices,limit,initial,normal,bodyCount,sleeves,collar)
  const thread=sewnEdge(sleeves.seam,indices,limit,initial,degree)
  const fourchettes=sewnEdge(sleeves.glove.seam,indices,limit,initial,degree,sleeves.glove)
- let setting,shrink=0,fabric=0
- function advance(tension,type,steps){
+ let setting,shrink=0,fabric=0,prestrain=0
+ function advance(tension,type,steps,restart=false){
   const current=tension+':'+type
-  if(setting!==current){
+  if(restart||setting!==current){
    pos.set(initial)
    velocity.fill(0)
    setting=current
   }
-  panel.solve(tension,type)
+  prestrain=tension
   fabric=type
   shrink=.018+.235*tension
-  const stiffness=[1.16,.84,.98,.68][type]
+  const stiffness=textiles[type].stretch
 
   for(let step=0;step<steps;step++){
    force.fill(0)
@@ -219,13 +225,14 @@ export function createSolver(vertices,indices,bodyCount,limit,sleeves=cutSleeves
    if(!changed)break
   }
  }
- function result(){
+ function* finish(material=textiles[fabric]){
+  yield* panel.solve(prestrain,fabric)
   const surface=pos.slice()
   const out=vertices.slice(),n=floats(count*3)
   // The same cut now runs from the chest around the pelvic turn.
   panel.apply(surface,out,bodyCount)
   joinInseams(surface)
-  settleFingers(sleeves.glove,indices,limit,initial,normal,surface,shrink,fabric)
+  yield* settle(surface,shrink,material)
   preserveOrientation(surface)
   for(let t=0;t<limit;t+=3){
    const a=3*indices[t],b=3*indices[t+1],c=3*indices[t+2]
@@ -239,19 +246,28 @@ export function createSolver(vertices,indices,bodyCount,limit,sleeves=cutSleeves
   }
   for(let i=0;i<count;i++){
    const a=i*3,p=i*13
-   // Gap diagnostics exclude tangential slip outside the front panel.
+   // Use the contact plane for diagnostics and the deformed surface
+   // for lighting, even at the toes and the pole of the hood.
    const dx=surface[a]-vertices[p],dy=surface[a+1]-vertices[p+1],dz=surface[a+2]-vertices[p+2]
    const contact=dx*normal[a]+dy*normal[a+1]+dz*normal[a+2]
-   const gap=dx===0&&dy===0?Math.max(0,dz):Math.max(0,contact)
+   const gap=Math.max(0,contact)
    height[i]=gap
-   if(i>=bodyCount || sleeves.glove.digit[i])out[p+12]+=(1-out[p+12])*Math.min(1,gap/.05)
+   const ao=vertices[p+12]
+   out[p+12]=Math.max(out[p+12],ao+(1-ao)*Math.min(1,gap/.05))
    const mag=Math.hypot(n[a],n[a+1],n[a+2])||1
    for(let k=0;k<3;k++){
+    out[p+3+k]=normal[a+k]
     out[p+6+k]=surface[a+k]
-    out[p+9+k]=vertices[p+3+k]*(1-mobility[i])+mobility[i]*n[a+k]/mag
+    out[p+9+k]=n[a+k]/mag
    }
   }
   return out
  }
- return {advance,result,height,total}
+ function result(material){
+  const job=finish(material)
+  let r
+  do r=job.next();while(!r.done)
+  return r.value
+ }
+ return {advance,finish,result,height,total}
 }

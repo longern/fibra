@@ -18,7 +18,7 @@ function data(file,proxy){
  const sleeves=cutSleeves(v.subarray(0,a*13),idx,j)
  return [v,idx,idx.length,b,j,new Uint32Array(proxy),sleeves]
 }
-async function gpu([vertices,indices,count,,,proxy,sleeves],lost){
+async function gpu([vertices,indices,count,,,proxy,stitches],lost){
  const adapter=await navigator.gpu?.requestAdapter()
  if(!adapter)throw Error('WebGPU unavailable')
  const device=await adapter.requestDevice()
@@ -50,7 +50,7 @@ async function gpu([vertices,indices,count,,,proxy,sleeves],lost){
   return b
  }
  const cast=buffer(proxy,GPUBufferUsage.INDEX)
- const seam=buffer(stitchCoordinates(sleeves),GPUBufferUsage.VERTEX)
+ const seam=buffer(stitches,GPUBufferUsage.VERTEX)
  const lamps=buffer(makeLights(),GPUBufferUsage.UNIFORM)
  const shadows=device.createTexture({format:'depth16unorm',size:[...shadowSize,layers],usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING})
  const maps=Array.from({length:layers},(_,i)=>shadows.createView({dimension:'2d',baseArrayLayer:i,arrayLayerCount:1}))
@@ -101,7 +101,7 @@ async function gpu([vertices,indices,count,,,proxy,sleeves],lost){
   device.queue.submit([cmd.finish()])
  }
 }
-function webgl([vertices,indices,count,,,proxy,sleeves]){
+function webgl([vertices,indices,count,,,proxy,stitches]){
  const gl=canvas.getContext('webgl2',{antialias:true,preserveDrawingBuffer:true})
  function compile(vs,fs){
   const program=gl.createProgram()
@@ -127,7 +127,7 @@ function webgl([vertices,indices,count,,,proxy,sleeves]){
  const model=gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING)
  const cloth=gl.getParameter(gl.ARRAY_BUFFER_BINDING)
  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer())
- gl.bufferData(gl.ARRAY_BUFFER,stitchCoordinates(sleeves),gl.STATIC_DRAW)
+ gl.bufferData(gl.ARRAY_BUFFER,stitches,gl.STATIC_DRAW)
  gl.enableVertexAttribArray(5);gl.vertexAttribPointer(5,3,gl.FLOAT,false,12,0)
  gl.bindBuffer(gl.ARRAY_BUFFER,cloth)
  const cast=gl.createBuffer()
@@ -187,7 +187,11 @@ export async function setup(){
  if(loading)canvas.style.visibility="hidden"
  const worker=new Worker(new URL('./worker.js',import.meta.url),{type:'module'})
  const status=document.querySelector('#status')
- worker.postMessage({proxy:mesh[5],mesh:[mesh[0].subarray(0,-52),mesh[1].subarray(0,-6),mesh[3],mesh[4],mesh[6]]})
+ // Only the solver needs the full cutting charts after the stitch pass.
+ const sleeves=mesh[6],{arm,cut,seam,glove}=sleeves
+ mesh[6]=stitchCoordinates(sleeves)
+ worker.postMessage({proxy:mesh[5],mesh:[mesh[0].subarray(0,-52),mesh[1].subarray(0,-6),mesh[3],mesh[4],sleeves]},
+  [arm,cut,seam,glove.digit,glove.uv,glove.seam].map(a=>a.buffer))
  worker.onmessage=({data})=>{
   if(data.id!==id)return
   mesh[0].set(data.buffer)
