@@ -26,8 +26,14 @@ let draw,part=0,spin=false,frame
 let gestureFrame,settleTimer
 function gestureRender(){
  clearTimeout(settleTimer)
- if(!gestureFrame)gestureFrame=requestAnimationFrame(()=>{gestureFrame=0;render(true)})
- settleTimer=setTimeout(()=>render(),150)
+ if(gestureFrame)return
+ gestureFrame=requestAnimationFrame(()=>{
+  gestureFrame=0
+  render(true)
+  // A slow animation frame can arrive after the idle delay. Only start
+  // that delay once this preview frame has actually been submitted.
+  settleTimer=setTimeout(()=>{if(!spin)render()},150)
+ })
 }
 const render=(moving=false)=>{
  draw?.({...state,moving:moving===true})

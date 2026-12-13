@@ -85,6 +85,21 @@ try{
  assert.deepEqual(after.color,before.color)
  assert.equal(after.zoom,2)
  assert.equal(after.angle,Math.PI)
+ // Reproduce a delayed animation frame on a busy device. A preview
+ // submitted after the usual idle delay must still settle at full quality.
+ await page.waitForFunction(()=>!window.view.moving)
+ await page.evaluate(async()=>{
+  const request=window.requestAnimationFrame
+  let flush
+  try{
+   window.requestAnimationFrame=callback=>{flush=callback;return 1}
+   document.querySelector('#plus').click()
+  }finally{window.requestAnimationFrame=request}
+  await new Promise(resolve=>setTimeout(resolve,210))
+  flush(performance.now())
+  if(!window.view.moving)throw Error('missing interactive frame')
+ })
+ await page.waitForFunction(()=>!window.view.moving)
  await page.setViewportSize({width:1120,height:780})
  await page.locator('#stage .parts').waitFor()
  assert.equal(await page.locator('#dock').isVisible(),false)
