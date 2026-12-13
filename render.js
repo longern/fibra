@@ -1,7 +1,7 @@
 import {wgsl,vertex,fragment,caster} from './shader.js'
 import {makeLights,shadowSize,layers,floorY,powers,floorSize} from './studio.js'
 import {PerspectiveCamera} from 'three'
-import {cutSleeves} from './sleeve.js'
+import {cutSleeves,stitchCoordinates} from './sleeve.js'
 const camera=new PerspectiveCamera(24,1,.1,80)
 let canvas=document.querySelector('canvas')
 const size=()=>[canvas.width,canvas.height]
@@ -50,7 +50,7 @@ async function gpu([vertices,indices,count,,,proxy,sleeves],lost){
   return b
  }
  const cast=buffer(proxy,GPUBufferUsage.INDEX)
- const seam=buffer(sleeves.seam,GPUBufferUsage.VERTEX)
+ const seam=buffer(stitchCoordinates(sleeves),GPUBufferUsage.VERTEX)
  const lamps=buffer(makeLights(),GPUBufferUsage.UNIFORM)
  const shadows=device.createTexture({format:'depth16unorm',size:[...shadowSize,layers],usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING})
  const maps=Array.from({length:layers},(_,i)=>shadows.createView({dimension:'2d',baseArrayLayer:i,arrayLayerCount:1}))
@@ -127,7 +127,7 @@ function webgl([vertices,indices,count,,,proxy,sleeves]){
  const model=gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING)
  const cloth=gl.getParameter(gl.ARRAY_BUFFER_BINDING)
  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer())
- gl.bufferData(gl.ARRAY_BUFFER,sleeves.seam,gl.STATIC_DRAW)
+ gl.bufferData(gl.ARRAY_BUFFER,stitchCoordinates(sleeves),gl.STATIC_DRAW)
  gl.enableVertexAttribArray(5);gl.vertexAttribPointer(5,3,gl.FLOAT,false,12,0)
  gl.bindBuffer(gl.ARRAY_BUFFER,cloth)
  const cast=gl.createBuffer()

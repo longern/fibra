@@ -1,6 +1,7 @@
 import {readFileSync} from 'node:fs'
 import assert from 'node:assert/strict'
 import {createSolver} from './elastic.js'
+import {cutSleeves} from './sleeve.js'
 import {checkCrossings} from './check-crossings.mjs'
 import {floorY} from './studio.js'
 const bytes=readFileSync('public/form.bin')
@@ -157,7 +158,25 @@ function checkSurface(fitted){
  return {collarMm:collarMm.toFixed(2),pelvicMm:pelvic.toFixed(2),seatMm:seat.toFixed(2),
   lowerMm:lower.toFixed(2),turnMm:turn.toFixed(2)}
 }
-const solver=createSolver(vertices,indices,bodyCount,bodyIndices)
+const pattern=cutSleeves(vertices,indices,bodyIndices)
+const solver=createSolver(vertices,indices,bodyCount,bodyIndices,pattern)
+// Sample the distal back of each finger using material coordinates.
+// The little fingers on this mesh have much shallower nail beds.
+function checkGloves(fitted){
+ const {digit,uv}=pattern.glove
+ const peak=new Float32Array(8)
+ for(let i=0;i<bodyCount;i++){
+  if(!digit[i])continue
+  const p=13*i
+  let gap=0
+  for(let k=0;k<3;k++)gap+=100*(fitted[p+6+k]-vertices[p+k])*vertices[p+9+k]
+  assert(gap>-.001 && gap<2,'finger contact violated or fabric floating')
+  if(Math.abs(uv[i*5])<.88 && uv[i*5+2]>.075 && uv[i*5+2]<.26)
+   peak[digit[i]-1]=Math.max(gap,peak[digit[i]-1])
+ }
+ peak.forEach((h,k)=>assert(h>(k<6 ? .5 : .05),'fabric collapsed into a nail fold'))
+ return Array.from(peak,h=>Number(h.toFixed(3)))
+}
 let reference
 for(const [type,t] of [[0,0],[0,1],[0,.72],[1,.6],[2,.47],[3,.54],[0,0]]){
  solver.advance(t,type,120)
@@ -177,7 +196,7 @@ for(const [type,t] of [[0,0],[0,1],[0,.72],[1,.6],[2,.47],[3,.54],[0,0]]){
  }
  for(let i=bodyCount;i<vertexCount;i++)hood=Math.max(hood,solver.height[i]*100)
  assert(hood>0 && hood<20,'hood must respond without unstable spikes')
- console.log({type,t,...checkSurface(fitted),hoodMm:hood.toFixed(2),chestMm:chest.toFixed(2),navelMm:navel.toFixed(2)})
+ console.log({type,t,...checkSurface(fitted),hoodMm:hood.toFixed(2),chestMm:chest.toFixed(2),navelMm:navel.toFixed(2),fingerGapMm:checkGloves(fitted)})
  assert(chest>5 && chest<16,'front panel must span the sternum')
  assert(navel>1,'front panel must span the navel')
 }

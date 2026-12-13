@@ -1,3 +1,5 @@
+import {cutFingers} from './fingers.js'
+
 // Sleeve block for this pose. Stations run from the thumb to the armhole.
 // Height, lateral and forward centre, effective cutting radius, angle of
 // the underarm cut measured from the medial side towards the thumb.
@@ -93,7 +95,19 @@ export function cutSleeves(v,idx,limit){
   const full=ramp((y-1.31)/.33)
   cut[q+4]=ramp((5.32-y)/.42)*ramp((y-.54)/.115)*(full+(1-full)*thumb)
  }
- return {seam,cut,arm}
+ return {seam,cut,arm,glove:cutFingers(v,idx,limit,arm)}
+}
+
+export function stitchCoordinates({seam,glove}){
+ const result=seam.slice()
+ for(let i=0;i<glove.digit.length;i++){
+  if(!glove.digit[i])continue
+  const p=3*i
+  result[p]=glove.seam[p]
+  result[p+1]=glove.seam[p+1]
+  result[p+2]=glove.seam[p+2]
+ }
+ return result
 }
 
 // The two tapered edges share their 3D degrees of freedom after sewing.
@@ -121,10 +135,11 @@ export function sleeveEdge(cut,i,j,len){
 // A narrow elastic thread embedded in the triangles. Intersect the
 // actual material line with each cell and distribute its tensile force
 // back to all three vertices with the same barycentric weights.
-export function sewnEdge(seam,idx,limit,initial,degree){
+export function sewnEdge(seam,idx,limit,initial,degree,glove=null){
  const lines=[]
  for(let k=0;k<limit;k+=3){
   let i=idx[k],j=idx[k+1],l=idx[k+2]
+  if(glove && (!glove.digit[i] || glove.digit[i]!==glove.digit[j] || glove.digit[i]!==glove.digit[l]))continue
   if(!seam[3*i+2] && !seam[3*j+2] && !seam[3*l+2])continue
   const a=seam[3*i]>=0,b=seam[3*j]>=0,c=seam[3*l]>=0
   if(a===b&&b===c)continue
@@ -137,7 +152,7 @@ export function sewnEdge(seam,idx,limit,initial,degree){
   const d=h=>s*(initial[v+h]-initial[u+h])-t*(initial[w+h]-initial[u+h])
   const length=Math.hypot(d(0),d(1),d(2))
   if(length<1e-6)continue
-  const stiffness=fade*Math.min(6,.047/length)
+  const stiffness=fade*Math.min(6,(glove ? .006 : .047)/length)
   degree[i]+=stiffness*(t-s)**2;degree[j]+=stiffness*s*s;degree[l]+=stiffness*t*t
   lines.push(u,v,w,s,t,length,stiffness)
  }

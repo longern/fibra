@@ -19,16 +19,20 @@ function connect(a,b){
  if(!graph.has(a))graph.set(a,[])
  graph.get(a).push(b)
 }
-for(let e=0;e<links.length;e+=7){
- const [a,b,c]=links.subarray(e,e+3)
- const key=j=>Math.min(a,j)*p.length+Math.max(a,j)
- connect(key(b),key(c));connect(key(c),key(b))
+function trace(thread){
+ for(let e=0;e<thread.length;e+=7){
+  const [a,b,c]=thread.subarray(e,e+3)
+  const key=j=>Math.min(a,j)*p.length+Math.max(a,j)
+  connect(key(b),key(c));connect(key(c),key(b))
+ }
+ const ends=[]
+ for(const [key,neighbors] of graph){
+  assert(neighbors.length<=2,'branched thread')
+  if(neighbors.length===1)ends.push(key)
+ }
+ return ends
 }
-const ends=[]
-for(const [key,neighbors] of graph){
- assert(neighbors.length<=2,'branched thread')
- if(neighbors.length===1)ends.push(key)
-}
+const ends=trace(links)
 assert.equal(ends.length,4,'two endpoints per sleeve')
 function point(key){
  const i=Math.floor(key/p.length),j=key%p.length
@@ -52,8 +56,38 @@ for(const side of [-1,1]){
  assert(tip[1]<.65 && tip[2]>1.98,'seam must reach the thumb')
 }
 assert.equal(graph.size,0,'unconnected seam loop')
+// Each fourchette has one continuous U-shaped seam, from the root,
+// around the tapered end and back to the web on the same finger.
+const {glove}=pattern
+const strips=sewnEdge(glove.seam,indices,limit,p,new Float32Array(count),glove)
+const stripEnds=trace(strips.links),sides=new Uint8Array(9)
+assert.equal(stripEnds.length,32,'two ends for each of sixteen side strips')
+for(const start of stripEnds){
+ if(!graph.has(start))continue
+ let key=start,min=Infinity,side=0,first,last,tag
+ while(key!==undefined){
+  const i=Math.floor(key/p.length)/3,j=key%p.length/3
+  tag??=glove.digit[i]
+  assert(tag && tag===glove.digit[i] && tag===glove.digit[j],'seam jumped across a finger gap')
+  const s=glove.uv[5*i+2]
+  first??=s;last=s;min=Math.min(min,s)
+  const sign=Math.sign(glove.uv[5*i])
+  if(s>.12){
+   assert(!side || side===sign,'side strip crosses palm or back')
+   side=sign
+  }
+  const next=graph.get(key).find(k=>graph.has(k))
+  graph.delete(key)
+  key=next
+ }
+ assert(min<.08 && Math.min(first,last)>.44,'incomplete finger seam')
+ sides[tag]|=side<0?1:2
+}
+assert.equal(graph.size,0,'stray seam around a finger')
+assert(sides.slice(1).every(mask=>mask===3),'missing finger side strip')
 const force=new Float32Array(p.length)
 pull(p,force,.18,1)
+strips.pull(p,force,.18,1)
 for(let k=0;k<3;k++){
  let sum=0
  for(let i=k;i<force.length;i+=3)sum+=force[i]
@@ -67,7 +101,19 @@ function fit(sleeves){
  for(let step=0;step<12;step++)solver.advance(.72,0,10)
  return solver.result()
 }
+const noThread=glove.seam.slice()
+for(let i=2;i<noThread.length;i+=3)noThread[i]=0
 const sewn=fit(pattern),free=fit({...pattern,seam:new Float32Array(pattern.seam.length)})
+const plain=fit({...pattern,glove:{...glove,seam:noThread}})
+const response=new Float32Array(8)
+for(let i=0;i<count;i++){
+ const a=13*i+6,k=glove.digit[i]-1
+ if(k<0)continue
+ const d=100*Math.hypot(sewn[a]-plain[a],sewn[a+1]-plain[a+1],sewn[a+2]-plain[a+2])
+ response[k]=Math.max(response[k],d)
+}
+console.log({fingerThreadMaxMm:Array.from(response,d=>Number(d.toFixed(3)))})
+assert(response.every(d=>d>.001 && d<1),'finger stitching no longer transmits tension')
 for(const side of [-1,1]){
  const maximum=[0,0,0]
  for(let i=0;i<count;i++){

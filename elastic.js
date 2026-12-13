@@ -1,5 +1,6 @@
 import {fittedPanels} from './membrane.js'
 import {cutSleeves,sleeveEdge,sewnEdge} from './sleeve.js'
+import {fingerEdge,settleFingers} from './fingers.js'
 // The remaining shell uses damped 3D springs and local tangent-plane contact.
 export function createSolver(vertices,indices,bodyCount,limit,sleeves=cutSleeves(vertices,indices,limit)){
  const count=vertices.length/13
@@ -62,7 +63,7 @@ export function createSolver(vertices,indices,bodyCount,limit,sleeves=cutSleeves
   takeup[total]=1
   length[total]=pattern
   if(sleeves.arm[i]&&sleeves.arm[j]){
-   const edge=sleeveEdge(sleeves.cut,i,j,len)
+   const edge=fingerEdge(sleeves.glove,i,j,len)??sleeveEdge(sleeves.cut,i,j,len)
    if(edge){
     length[total]=edge[0]
     takeup[total]=edge[1]
@@ -88,7 +89,8 @@ export function createSolver(vertices,indices,bodyCount,limit,sleeves=cutSleeves
  }
  const initial=pos.slice()
  const thread=sewnEdge(sleeves.seam,indices,limit,initial,degree)
- let setting,shrink=0
+ const fourchettes=sewnEdge(sleeves.glove.seam,indices,limit,initial,degree,sleeves.glove)
+ let setting,shrink=0,fabric=0
  function advance(tension,type,steps){
   const current=tension+':'+type
   if(setting!==current){
@@ -97,12 +99,14 @@ export function createSolver(vertices,indices,bodyCount,limit,sleeves=cutSleeves
    setting=current
   }
   panel.solve(tension,type)
+  fabric=type
   shrink=.018+.235*tension
   const stiffness=[1.16,.84,.98,.68][type]
 
   for(let step=0;step<steps;step++){
    force.fill(0)
    thread.pull(pos,force,shrink,stiffness)
+   fourchettes.pull(pos,force,shrink,stiffness)
    for(let t=0;t<total;t++){
     const i=edges[t*2],j=edges[t*2+1],a=i*3,b=j*3
     const x=pos[b]-pos[a],y=pos[b+1]-pos[a+1],z=pos[b+2]-pos[a+2]
@@ -221,6 +225,7 @@ export function createSolver(vertices,indices,bodyCount,limit,sleeves=cutSleeves
   // The same cut now runs from the chest around the pelvic turn.
   panel.apply(surface,out,bodyCount)
   joinInseams(surface)
+  settleFingers(sleeves.glove,indices,limit,initial,normal,surface,shrink,fabric)
   preserveOrientation(surface)
   for(let t=0;t<limit;t+=3){
    const a=3*indices[t],b=3*indices[t+1],c=3*indices[t+2]
@@ -239,7 +244,7 @@ export function createSolver(vertices,indices,bodyCount,limit,sleeves=cutSleeves
    const contact=dx*normal[a]+dy*normal[a+1]+dz*normal[a+2]
    const gap=dx===0&&dy===0?Math.max(0,dz):Math.max(0,contact)
    height[i]=gap
-   if(i>=bodyCount)out[p+12]+=(1-out[p+12])*Math.min(1,gap/.05)
+   if(i>=bodyCount || sleeves.glove.digit[i])out[p+12]+=(1-out[p+12])*Math.min(1,gap/.05)
    const mag=Math.hypot(n[a],n[a+1],n[a+2])||1
    for(let k=0;k<3;k++){
     out[p+6+k]=surface[a+k]

@@ -134,6 +134,7 @@ ${seamWidths}
   // The same material line drives the embedded thread in the solver.
   // Keep the flat seam narrow as it runs onto the thumb.
   float threadWidth=mix(.007,.011,smoothstep(1.26,1.85,patternPos.y));
+  if(sleeveCut.y<0.0){threadWidth=.0047;}
   float threadDelta=sleeveCut.x/threadWidth;
   float needle=smoothstep(-.52,.42,cos(213.0*sleeveCut.y));
   float fineSeam=1.0-smoothstep(.011,.049,length(footprint));
