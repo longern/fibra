@@ -40,7 +40,7 @@ x,y,z=v.T.copy();X=abs(x)
 # Rotate the upper arm rigidly around the shoulder. Blend across the
 # shoulder girdle only. The elbow uses its own local flexion axis.
 arm=smoothstep((X-1.51)/.58)*smoothstep((y-.65)/.94)
-a=.487*arm
+a=.536*arm
 u=1.99+(X-1.99)*np.cos(a)+(y-5.89)*np.sin(a)
 w=5.89+(y-5.89)*np.cos(a)-(X-1.99)*np.sin(a)
 # Elbow centre in rotated coordinates, derived from the humeral axis.
@@ -51,6 +51,26 @@ v[:,1]=3.66+(w-3.66)*np.cos(h)-(z-.55)*np.sin(h)
 # Slightly different elbow angles, relaxed fingertips and a small head turn.
 flex=smoothstep((.78-v[:,1])/.99)*smoothstep((abs(v[:,0])-2.25)/.46)
 v[:,0]-=np.sign(x)*flex*(.17+.09*(v[:,2]-1))
+# Relax the forearms towards the hips by rotating about the elbows.
+bend=(.152+.014*np.sign(x))*arm*smoothstep((4.02-v[:,1])/.92)
+dx,dy=abs(v[:,0])-2.43,v[:,1]-3.6
+v[:,0]=np.sign(x)*(2.43+dx*np.cos(bend)+dy*np.sin(bend))
+v[:,1]=3.6+dy*np.cos(bend)-dx*np.sin(bend)
+v[:,2]+=.32*arm*smoothstep((3.8-v[:,1])/2.7)
+# Small shift of weight and outward rotation of the forward foot.
+# Hip and ankle weights are zero on the hand meshes.
+leg=smoothstep((.86-v[:,1])/1.17)*(1-smoothstep((X-2.0)/.56)*smoothstep((y-.05)/1.1))
+left=leg*smoothstep(-v[:,0]/.55)
+right=leg*smoothstep(v[:,0]/.55)
+stride=smoothstep((.71-v[:,1])/6.65)
+v[:,0]-=stride*(.59*left+.28*right)+.19*left*gauss((v[:,1]+2.65)/1.6)
+v[:,2]+=stride*(.56*left-.33*right)
+yaw=(.29*right-.12*left)*smoothstep((-v[:,1]-3.16)/2.59)
+ankleX=np.where(v[:,0]<0,-2.36,1.50)
+ankleZ=np.where(v[:,0]<0,.95,.06)
+dx,dz=v[:,0]-ankleX,v[:,2]-ankleZ
+v[:,0]=dx*np.cos(yaw)+dz*np.sin(yaw)+ankleX
+v[:,2]=dz*np.cos(yaw)-dx*np.sin(yaw)+ankleZ
 turn=.115*smoothstep((v[:,1]-6.58)/.86)
 x,z=v[:,0].copy(),v[:,2]-.66
 v[:,0]=np.cos(turn)*x+np.sin(turn)*z
@@ -59,14 +79,19 @@ for _ in range(2):v,f=subdiv(v,f)
 x,y,z=v.T.copy();X=abs(x)
 front=smoothstep((z-.4)/.58)
 pec=gauss(((X-.72)/.91)**2)*gauss(((y-4.99-.17*X)/.73)**2)
-v[:,2]+=front*(.071*pec-.035*gauss((y-4.37-.13*X**2)/.095)*gauss((X-.69)/.83))
-for h in [2.55,3.24,3.88]:
- v[:,2]+=.059*gauss((X-.39)/.35)*gauss((y-h+.11*X)/.32)*front
+v[:,2]+=front*.03*pec
+# Keep the natural abdomen; avoid adding isolated muscle ridges.
+v[:,0]*=1+.04*gauss((y-3.12)/1.3)*smoothstep((1.95-X)/.4)
 v[:,0]*=1+.018*gauss((y-5.1)/1.48)
 # Relaxation of a stretched membrane with normal contact constraints.
 # Narrow fingers and individual toes need much smaller offsets.
+# Average tiny isolated surface details where elastic spans the chest.
+M=graph(f,len(v))
+area=gauss(((abs(v[:,0])-.85)/.54)**2)*gauss(((v[:,1]-4.86)/.47)**2)*front
+for _ in range(24):
+ v[:,2]+=.68*area*(M@v[:,2]-v[:,2])
 x,y,z=v.T;X=abs(x)
-digits=np.maximum(smoothstep((-5.8-y)/.54),smoothstep((X-2.54)/.36)*smoothstep((2.3-y)/.8))
+digits=np.maximum(smoothstep((-5.8-y)/.54),smoothstep((X-1.76)/.29)*smoothstep((2.3-y)/.8)*smoothstep((y+.7)/.55))
 offset=(.032-.024*digits)[:,None]
 n=normals(v,f);M=graph(f,len(v))
 # The initial skin offset is the contact surface used by the browser solver.
@@ -130,30 +155,19 @@ tree=cKDTree(data[:,:3])
 for radius,weight in [(.09,.35),(.30,.27),(.76,.22)]:
  distance=tree.query(data[:,:3]+radius*data[:,3:6],eps=.18,workers=4,distance_upper_bound=radius)[0]
  data[:,12]-=weight*np.maximum(0,1-distance/radius)
-# Studio light visibility, sampled over two rectangular diffusers.
-# Orthographic depth samples include the arms, chin and inner thighs.
-from scipy.ndimage import maximum_filter
-def softbox(center,width,height):
- pts=data[:,:3]
- direction=np.array(center)/np.linalg.norm(center)
- side=np.cross(direction,[0.,1.,0.]);side/=np.linalg.norm(side)
- up=np.cross(side,direction)
- visibility=np.zeros(len(pts))
- for a in np.linspace(-width,width,6):
-  for b in np.linspace(-height,height,5):
-   l=direction+a*side+b*up;l/=np.linalg.norm(l)
-   s=np.cross(l,[0.,1.,0.]);s/=np.linalg.norm(s)
-   uv=np.rint((pts@np.stack([s,np.cross(s,l)]).T)*27).astype(int)
-   uv-=uv.min(0)
-   depth=np.full(uv.max(0)+1,-100.,np.float32)
-   z=pts@l
-   np.maximum.at(depth,tuple(uv.T),z)
-   delta=maximum_filter(depth,3)[tuple(uv.T)]-z
-   visibility+=1-smoothstep((delta-.13)/.28)
- return visibility/30
-key=softbox([-.59,.84,.54],.42,.55)
-fill=softbox([.91,.37,.18],.38,.75)
-lights=np.column_stack([key,fill,np.ones((len(key),2))])
-np.rint(lights*255).astype('uint8').tofile('public/light.bin')
+# Keep the coarse cage's connectivity for the 24 shadow passes. Indices
+# still address the final, deformed cloth positions in the vertex buffer.
+coarse=f.reshape(-1,16,4)[:,::4,0]
+coarse=coarse[lo[coarse,1].max(1)<7.02]
+rings=rows[::3,::4]
+adj=np.roll(rings,-1,axis=1)
+crown=np.full_like(rings[-1],pole)
+cap=np.vstack([np.stack([rings[:-1],adj[:-1],adj[1:],rings[1:]],2).reshape(-1,4),
+               np.stack([rings[-1],adj[-1],crown,crown],1)])
+shadow=np.vstack([coarse,cap+len(v)])
+shadow=np.vstack([shadow[:,[0,1,2]],shadow[:,[0,2,3]]])
+shadow_ids=np.searchsorted(ids,shadow)
+assert np.all(ids[shadow_ids]==shadow)
+shadow_ids.astype('<u4').tofile('public/caster.bin')
 with open('public/form.bin' ,'wb') as out:
  for r in [np.array([len(data),idx.size,np.sum(ids<len(v)),len(g)*6],'<u4'),data.astype('<f4'),idx.flatten().astype('<u4')]:r.tofile(out)

@@ -1,3 +1,4 @@
+import {samplesPerBox,layers,floorY,floorExtent} from './studio.js'
 import {widths} from './pattern.js'
 const seamWidths=widths.slice(1).map(([y,w],i)=>{
  const [prev,from]=widths[i]
@@ -6,51 +7,88 @@ const seamWidths=widths.slice(1).map(([y,w],i)=>{
 // Shared studio lighting and fabric functions, compiled for WGSL or GLSL.
 const surface = `
 float bell(float x){return exp(-x*x);}
-float ground(vec3 p){
- float x=abs(p.x);
- float z=p.z;
- float foot=x-1.72-.12*z;
- float contact=.52*bell(foot/.39)*bell((z-.96)/1.19);
- float heel=.27*bell(foot/.48)*bell((z-.12)/.47);
- float soft=.23*bell((foot-.09)/.93)*bell((z-.68)/1.64);
- float spill=.12*bell((p.x-.86)/3.33)*bell((z+.19)/2.22);
- return min(.84,contact+heel+soft+spill);
+// Linear-light shading. The diffuse knit and the reflected softboxes
+// respond separately, so a change of dye doesn't repaint the lights.
+vec3 toLinear(vec3 c){
+ return mix(c/12.92,pow((c+vec3(.055))/1.055,vec3(2.4)),step(vec3(.04045),c));
 }
-float spec(vec3 n,vec3 v,vec3 l,float power){
- return pow(max(0.0,dot(n,normalize(l+v))),power);
+vec3 displayColor(vec3 value){
+ vec3 c=max(vec3(0.0),value);
+ vec3 excess=max(c-vec3(.68),vec3(0.0));
+ c=min(c,vec3(.68))+.32*excess/(excess+vec3(.32));
+ return mix(c*12.92,1.055*pow(c,vec3(1.0/2.4))-vec3(.055),step(vec3(.0031308),c));
 }
-// Directional filament reflection. The knit stretches vertically on the torso.
-float filament(vec3 n,vec3 v,vec3 l,vec3 warp,float rough){
- vec3 halfDir=normalize(v+l);
- vec3 crossDir=normalize(cross(warp,n));
- vec3 along=cross(n,crossDir);
- float a=dot(halfDir,along)/rough;
- float b=dot(halfDir,crossDir)/(.48*rough);
- float energy=max(0.0,dot(n,l));
- return exp(-a*a-b*b)*sqrt(energy);
+// Trowbridge-Reitz distribution and height-correlated Smith masking.
+// Evaluate D * G / (4 NoV NoL) directly to keep grazing angles stable.
+float ggx(vec3 v,vec3 l,vec3 n,vec3 t,vec3 b,float ax,float ay,float nv,float nl){
+ vec3 h=normalize(v+l);
+ vec3 proj=vec3(dot(h,t)/ax,dot(h,b)/ay,max(0.0,dot(h,n)));
+ float d=dot(proj,proj);
+ float distribution=1.0/(3.14159265*ax*ay*d*d);
+ vec3 sv=vec3(dot(t,v)*ax,dot(b,v)*ay,nv);
+ vec3 sl=vec3(dot(t,l)*ax,dot(b,l)*ay,nl);
+ return distribution*.5/max(.0001,nl*length(sv)+nv*length(sl));
+}
+float roomFill(vec4 power){return dot(power,vec4(.035,.032,.044,.039));}
+// Radiance from every emitter is integrated at its actual position. The
+// white stage is a shadow catcher, using the same incident irradiance.
+vec4 illuminate(vec3 p,vec3 n,vec3 v,vec3 warp,vec3 albedo,vec3 f0,float ax,float ay,float ao,vec4 power,float noise,float quality){
+ vec3 along=warp-n*dot(n,warp);
+ if(dot(along,along)<.00001){along=cross(n,vec3(.0,.0,1.0));}
+ vec3 b=normalize(along);
+ vec3 t=cross(b,n);
+ float nv=max(.001,dot(n,v));
+ // Rotate a small footprint in the tangent plane, so depth filtering
+ // follows the cloth surface even on the sides of the fingers.
+ float phi=6.2831853*noise;
+ vec3 u=.071*(cos(phi)*t+sin(phi)*b);
+ vec3 w=cross(n,u);
+ float direct=0.0;
+ vec3 specular=vec3(0.0);
+ for(int i=0;i<${layers};i++){
+  vec3 toLight=lamps[i].origin.xyz-p;
+  float dist2=dot(toLight,toLight);
+  vec3 l=toLight*inversesqrt(dist2);
+  float nl=dot(n,l);
+  float emission=power[i/${samplesPerBox}]*lamps[i].origin.w;
+  if(nl>0.0 && emission>0.0){
+   float irradiance=emission*max(0.0,-dot(l,lamps[i].axis.xyz))*nl/dist2;
+   // During camera movement use one bilinear comparison per sample.
+   float visibility=0.0;
+   if(quality<.5){
+    visibility=shadow(p,n,nl,i);
+   }else{
+    visibility=.25*(shadow(p+u,n,nl,i)+shadow(p-u,n,nl,i)
+                  +shadow(p+.68*w,n,nl,i)+shadow(p-.68*w,n,nl,i));
+   }
+   direct+=irradiance*visibility;
+   float vh=sqrt(max(.0001,.5+.5*dot(l,v)));
+   vec3 fresnel=f0+(vec3(1.0)-f0)*pow(max(0.0,1.0-vh),5.0);
+   specular+=fresnel*(irradiance*visibility*ggx(v,l,n,t,b,ax,ay,nv,nl));
+  }
+ }
+ // Uniform diffuse room fill, tied to the power of the lights. Ambient
+ // occlusion only affects indirect light, never a visible softbox.
+ float room=roomFill(power);
+ vec3 diffuse=albedo*(vec3(1.0)-f0)*.91*(direct/3.14159265+room*ao);
+ return vec4(displayColor(diffuse+specular),1.0);
 }
 float stitch(float d,float t){
  return .32*bell(d/.012)+.25*bell((abs(d)-.032)/.008)*smoothstep(-.75,.0,sin(t*166.0));
 }
-vec3 shade(vec3 p,vec3 normal,float edge,vec3 eye,vec3 color,vec4 params,vec2 pixel,float gap,vec2 lights){
+vec3 shade(vec3 p,vec3 normal,float edge,vec3 eye,vec3 color,vec4 params,vec2 pixel,float gap,vec4 power,vec3 footprint){
  vec3 v=normalize(eye-p);
  vec3 n=normalize(normal);
  float x=abs(p.x);
  float y=p.y;
  float z=p.z;
  float noise=fract(52.982*fract(dot(pixel,vec2(.06711056,.00583715))))-.5;
- float grain=noise*.048;
+ float grain=noise*.012;
  float materialId=params.x;
  float gloss=params.y;
  float seam=0.0;
- float logo=0.0;
- float ao=1.0;
  vec3 base=color;
- float cloth=1.0;
- float front=smoothstep(.2,.9,z);
- float pits=bell((x-1.95)/.38)*bell((y-4.67)/.73)*bell((z-.28)/.58);
- ao=max(.62,edge)*(1.0-.32*pits);
- float band=abs(y-6.89);
+ float band=abs(y-6.935);
  {
   float panelWidth=${widths[0][1]};
 ${seamWidths}
@@ -58,88 +96,96 @@ ${seamWidths}
   float arm=(1.0-smoothstep(6.15,6.56,y))*smoothstep(4.64,5.28,y)*smoothstep(.23,.66,abs(z-.24));
   float panel=x-1.26-.116*(y-2.54)*(y-2.54);
   float side=smoothstep(1.3,2.1,y)*(1.0-smoothstep(3.88,4.55,y))*smoothstep(.32,.84,abs(z-.28));
-  seam=stitch(rag,y)*arm+stitch(band-.148,x+y+z)+stitch(panel,y)*side;
+  seam=stitch(rag,y)*arm+stitch(band-.031,x+y+z)+stitch(panel,y)*side;
   float chestPanel=smoothstep(.67,.94,z)*smoothstep(1.08,1.16,y)*(1.0-smoothstep(6.31,6.49,y));
-  seam=mix(seam,stitch(x-panelWidth,y)+stitch(band-.148,x+y+z),chestPanel);
+  seam=mix(seam,stitch(x-panelWidth,y)+stitch(band-.031,x+y+z),chestPanel);
   // The four meridional joins are shared by the hood gores.
   float hoodSeam=abs(x-abs(z-.68))*.7071;
   seam+=stitch(hoodSeam,y)*smoothstep(7.02,7.22,y)*(1.0-smoothstep(9.43,9.58,y))*.58;
-  float rib=1.0-smoothstep(.133,.15,band);
+  float rib=1.0-smoothstep(.02,.035,band);
   float rear=1.0-smoothstep(-.16,.22,z);
   float zip=rear*smoothstep(1.75,2.05,y)*(1.0-smoothstep(6.85,7.0,y));
   seam+=zip*(stitch(x-.057,y)+.21*bell(x/.045)*(.7+.3*cos(y*157.0)));
   seam+=stitch(y-1.35+.18*(x-2.9),z+x)*smoothstep(2.3,2.65,x);
   seam+=stitch(y+5.74,z+x);
-  seam+=stitch(z-1.72+.65*(x-1.56),x+y)*(1.0-smoothstep(-6.29,-6.05,y));
-  seam+=stitch(x-1.12+.14*y,y)*smoothstep(-4.0,-2.9,y)*(1.0-smoothstep(.82,1.72,y))*smoothstep(.16,.68,z);
-  float weave=sin((x+.42*z)*288.0)*sin(y*304.0);
-  grain+=.008*weave+.032*rib*sin((x+z)*189.0);
-  base*=1.0-.115*rib-.13*side*smoothstep(.0,.03,panel)-.085*arm*smoothstep(.0,.03,rag);
+  float toeZ=z-mix(.56,-.33,step(0.0,p.x));
+  float toeX=x-mix(2.33,1.34,step(0.0,p.x));
+  seam+=stitch(toeZ-1.67+.32*toeX,x+y)*(1.0-smoothstep(-6.29,-6.05,y));
+
+  base*=1.0-.024*rib-.045*side*smoothstep(.0,.03,panel)-.045*arm*smoothstep(.0,.03,rag);
   if(materialId>2.5){
    float hole=sin((x+.45*z)*104.0)*sin(y*132.0);
-   base*=1.0-.34*smoothstep(.53,.96,hole);
+   float meshDetail=1.0-smoothstep(.009,.026,max(footprint.x+.45*footprint.z,footprint.y));
+   base*=1.0-mix(.057,.34*smoothstep(.53,.96,hole),meshDetail);
   }
-  float u=p.x-.91-.52*(y-5.42);
-  float bars=min(abs(u),min(abs(u-.091),abs(u+.091)));
-  logo=(1.0-smoothstep(.026,.038,bars))*(1.0-smoothstep(.072,.086,abs(y-5.42)))*front;
  }
- vec3 l=normalize(vec3(-.59,.84,.54));
- vec3 r=normalize(vec3(.91,.37,.18));
- float nv=clamp(dot(n,v),0.0,1.0);
- float rim=pow(1.0-nv,3.0);
- float key=lights.x*max(0.0,dot(n,l));
- float fill=lights.y*max(0.0,dot(n,r));
- float diffuse=.385+.67*key+.39*fill+.11*n.y;
- float power=13.0+gloss*82.0;
- float shine=lights.x*spec(n,v,l,power)+lights.y*.58*spec(n,v,r,power*1.33);
- float soft=lights.x*spec(n,v,l,9.0)+lights.y*.4*spec(n,v,r,14.0);
- float highlight=(.07+.18*gloss)*soft+(.024+.52*gloss*gloss)*shine;
- vec3 refl=reflect(-v,n);
- float box=bell((refl.x+.59)/.19)*bell((refl.y-.45)/.62)*smoothstep(.04,.57,refl.z);
- highlight+=.26*gloss*gloss*box;
- float strip=spec(n,v,normalize(vec3(-.86,.2,-.5)),26.0)+spec(n,v,normalize(vec3(.81,.28,-.59)),40.0);
- highlight+=strip*(.23+.45*gloss)+rim*(.18+.14*gloss);
- if(materialId>1.5 && materialId<2.5 && cloth>.5){
-  highlight+=.2*bell((n.y-.34)/.19)*max(0.0,n.z);
+ // The projections of the panel grain define the microfacet axes.
+ float sleeve=smoothstep(1.75,2.12,x)*smoothstep(.55,1.65,y);
+ float instep=1.0-smoothstep(-6.4,-5.57,y);
+ float shin=1.0-smoothstep(-1.0,.6,y);
+ float incline=mix(-.095*shin,.105-.31*smoothstep(3.15,4.1,y),sleeve);
+ vec3 warp=normalize(vec3(sign(p.x)*incline,1.0-.8*instep,-.35*sleeve-1.35*instep));
+ float rough=1.0-gloss;
+ float ax=.125+.27*rough*rough;
+ float ay=.40+.15*rough;
+ float tint=.40*gloss;
+ if(materialId>.5 && materialId<1.5){
+  ax=.36+.28*rough;
+  ay=.42+.29*rough;
+  tint=.03*gloss;
+ }else if(materialId>1.5 && materialId<2.5){
+  ax=.32+.21*rough;
+  ay=.09+.18*rough*rough;
+  tint=.23*gloss;
+ }else if(materialId>2.5){
+  ax=.25+.21*rough;
+  ay=.37+.13*rough;
+  tint=.065*gloss;
  }
- vec3 tint=mix(vec3(.93,.96,1.0),base,.32*cloth);
- if(materialId<.5){
-  vec3 warp=normalize(vec3(.085*p.x,1.0,-.09-1.7*(1.0-smoothstep(-6.3,-5.97,y))));
-  float width=.42-.217*gloss;
-  float keyThread=filament(n,v,l,warp,width);
-  float sideThread=filament(n,v,r,warp,width*1.28);
-  float longLight=filament(n,v,normalize(vec3(-.83,.22,.37)),warp,width*1.46);
-  float sheen=lights.x*(.9*keyThread+.38*longLight)+lights.y*.61*sideThread;
-  float sparkle=fract(52.982*fract(dot(floor(p*272.0),vec3(.06711056,.00583715,.03791))));
-  float fleck=(sparkle-.50)*.28;
-  float strength=gloss*(.42+.44*gloss);
-  diffuse=.33+.75*key+.32*fill+.08*n.y+.13*soft;
-  float glint=(sheen+.30*lights.x*box+.16*soft+.27*strip)*strength;
-  highlight=(.045+.1*gloss)*soft+.17*rim+glint*(1.0+fleck);
-  float dye=max(.12,max(base.x,max(base.y,base.z)));
-  tint=mix(vec3(.96,.98,1.0),base/dye,.33);
-  base*=1.0+fleck*.13;
-  grain*=.4;
- }
- vec3 rgb=base*diffuse+tint*highlight;
- rgb*=1.0-.86*seam;
- rgb+=vec3(.075*seam);
- // A soft highlight shoulder maintains hue in bright reflections.
- vec3 hot=max(rgb-vec3(.66),vec3(0.0));
- rgb=min(rgb,vec3(.66))+.34*hot/(hot+vec3(.34));
- rgb=mix(rgb,vec3(.94),logo);
+ // Narrow, concentric knit loops become subpixel in the full-body view.
+ // Filter the two periods separately to keep the glints stable in motion.
+ float wale=(x+.43*z-y*incline)*910.0;
+ float course=(y+.18*z)*1160.0;
+ float fine=1.0-smoothstep(.0011,.0036,footprint.x+.43*footprint.z+abs(incline)*footprint.y);
+ float crossFine=1.0-smoothstep(.001,.0029,footprint.y+.18*footprint.z);
+ float fibre=sin(wale+.83*sin(course)*crossFine)*fine;
+ float stitches=cos(course+.55*cos(wale)*fine)*crossFine;
+ float yarnVariation=sin(143.0*x+16.0*y+z*38.0)*sin(213.0*x-14.0*y+z*63.0);
+ float thread=.078*fibre+.045*stitches+.044*yarnVariation*(1.0-smoothstep(.004,.017,footprint.x+footprint.z));
+ vec3 dye=toLinear(base)*(1.0-.57*seam);
+ // Effective yarn reflectance: the dielectric surface and a fraction of
+ // coloured fibre scattering share the directional lobe.
+ vec3 f0=vec3(.049)+dye*tint;
+ float slope=1.0+.49*seam-thread;
  if(params.w>.5){
   float value=clamp(gap/.10,0.0,1.0);
   vec3 heat=mix(vec3(.07,.16,.34),vec3(.04,.83,.84),min(1.0,value*2.0));
   heat=mix(heat,vec3(1.0,.74,.15),max(0.0,value*2.0-1.0));
-  return heat*(.62+.36*key+.16*fill);
+  return heat*(.64+.36*max(0.0,dot(n,v)));
  }
- return rgb*ao+vec3(grain);
+ vec4 lit=illuminate(p,n,v,warp,dye,f0,ax*slope,ay*slope,edge,power,noise,params.z);
+ return lit.rgb+vec3(grain);
+}
+vec4 floorShadow(vec3 p,vec4 power){
+ vec4 blocked=groundSample(p,.25);
+ vec4 total=groundSample(p,.75);
+ float fraction=dot(blocked*blocked,power)/(dot(total*total,power)+3.14159265*roomFill(power));
+ float fade=1.0-smoothstep(6.0,${floorExtent}.0,length(p.xz));
+ float alpha=(1.0-sqrt(1.0-clamp(fraction,0.0,1.0)))*fade;
+ return vec4(vec3(0.0),alpha);
 }`
 const glHeader=`#version 300 es
 precision highp float;
+precision highp int;
+struct Lamp {mat4 vp;vec4 origin;vec4 axis;};
+layout(std140) uniform Studio {Lamp lamps[${layers}];};
 uniform mat4 m;
-uniform vec4 eye,color,params;
+uniform vec4 eye,color,params,power;
+`
+export const caster=glHeader+`
+layout(location=2) in vec3 b;
+uniform int layer;
+void main(){gl_Position=lamps[layer].vp*vec4(b,1.0);}
 `
 export const vertex=glHeader+`
 layout(location=0) in vec3 a;
@@ -147,42 +193,67 @@ layout(location=1) in vec3 na;
 layout(location=2) in vec3 b;
 layout(location=3) in vec3 nb;
 layout(location=4) in float e;
-layout(location=5) in vec4 visibility;
-out vec2 light;
 out vec3 p,n;
 out float edge,gap;
-void main(){light=visibility.xy;p=mix(a,b,params.z); n=mix(na,nb,params.z); edge=e;gap=max(0.0,dot(b-a,na));gl_Position=m*vec4(p,1.);}
+void main(){p=b;n=nb;edge=e;gap=max(0.0,dot(b-a,na));gl_Position=m*vec4(p,1.);}
 `
 export const fragment=glHeader+`
 in vec3 p,n;
-in vec2 light;
 in float edge,gap;
 out vec4 frag;
+uniform highp sampler2DArrayShadow depths;
+uniform sampler2D floorMap;
+vec4 groundSample(vec3 p,float row){
+ return 2.0*textureLod(floorMap,p.xz/vec2(${floorExtent*2}.0,${floorExtent*4}.0)+vec2(.5,row),0.0);
+}
+float shadow(vec3 p,vec3 n,float nl,int i){
+ vec4 h=lamps[i].vp*vec4(p+n*(.011+.026*(1.0-nl)),1.);
+ vec3 q=h.xyz/h.w*.5+.5;
+ if(any(lessThan(q.xy,vec2(0.)))||any(greaterThan(q.xy,vec2(1.)))||h.w<=0.)return 1.;
+ return texture(depths,vec4(q.xy,float(i),min(1.,q.z-.00027)));
+}
 `+surface+`
 void main(){
+ vec3 footprint=fwidth(p);
  if(edge<0.0){
-  if(eye.y< -6.73)discard;
-  float alpha=ground(p);frag=vec4(vec3(.075,.084,.116)*alpha,alpha);return;
+  if(eye.y<${floorY})discard;
+  frag=floorShadow(p,power);return;
  }
- frag=vec4(shade(p,n,edge,eye.xyz,color.xyz,params,gl_FragCoord.xy,gap,light),1.);}
+ frag=vec4(shade(p,n,edge,eye.xyz,color.xyz,params,gl_FragCoord.xy,gap,power,footprint),1.);}
 `
 export const wgsl=`
-struct Uniforms {m:mat4x4f,eye:vec4f,color:vec4f,params:vec4f}
+struct Uniforms {m:mat4x4f,eye:vec4f,color:vec4f,params:vec4f,power:vec4f}
+struct Lamp {vp:mat4x4f,origin:vec4f,axis:vec4f}
 @group(0) @binding(0) var<uniform> ubo:Uniforms;
-struct Output {@builtin(position) coord:vec4f,@location(0) p:vec3f,@location(1) n:vec3f,@location(2) edge:f32,@location(3) gap:f32,@location(4) light:vec2f}
-@vertex fn vs(@location(0) a:vec3f,@location(1) na:vec3f,@location(2) b:vec3f,@location(3) nb:vec3f,@location(4) e:f32,@location(5) visibility:vec4f)->Output{
- let p=mix(a,b,ubo.params.z);
- var coord=ubo.m*vec4f(p,1.);
- coord.z=(coord.z+coord.w)*.5;
- return Output(coord,p,mix(na,nb,ubo.params.z),e,max(0.0,dot(b-a,na)),visibility.xy);
+@group(0) @binding(1) var<uniform> lamps:array<Lamp,${layers}>;
+@group(0) @binding(2) var depths:texture_depth_2d_array;
+@group(0) @binding(3) var compareDepth:sampler_comparison;
+@group(0) @binding(4) var floorMap:texture_2d<f32>;
+@group(0) @binding(5) var linearSampler:sampler;
+fn groundSample(p:vec3f,row:f32)->vec4f{
+ return 2.0*textureSampleLevel(floorMap,linearSampler,p.xz/vec2f(${floorExtent*2}.0,${floorExtent*4}.0)+vec2f(.5,row),0.);
 }
-`+surface.replace(/(float|vec3) (\w+)\(([^)]*)\)\{/g,(_,materialId,name,args)=>'fn '+name+'('+args.split(',').map(a=>a.split(' ').reverse().join(':')).join(',')+')->'+materialId+'{')
-.replace(/(float|vec3) (\w+)=/g,'var $2:$1=').replaceAll('float','f32').replace(/vec([234])/g,'vec$1f')+`
+fn shadow(p:vec3f,n:vec3f,nl:f32,i:i32)->f32{
+ let h=lamps[i].vp*vec4f(p+n*(.011+.026*(1.0-nl)),1.);
+ let q=h.xyz/h.w*vec3f(.5,-.5,.5)+vec3f(.5);
+ if(any(q.xy<vec2f(0.))||any(q.xy>vec2f(1.))||h.w<=0.){return 1.;}
+ return textureSampleCompareLevel(depths,compareDepth,q.xy,i,min(1.,q.z-.00027));
+}
+fn clip(p:vec4f)->vec4f{return vec4f(p.xy,(p.z+p.w)*.5,p.w);}
+@vertex fn caster(@location(2) b:vec3f,@builtin(instance_index) i:u32)->@builtin(position) vec4f{
+ return clip(lamps[i].vp*vec4f(b,1.));
+}
+struct Output {@builtin(position) coord:vec4f,@location(0) p:vec3f,@location(1) n:vec3f,@location(2) edge:f32,@location(3) gap:f32}
+@vertex fn vs(@location(0) a:vec3f,@location(1) na:vec3f,@location(2) b:vec3f,@location(3) nb:vec3f,@location(4) e:f32)->Output{
+ return Output(clip(ubo.m*vec4f(b,1.)),b,nb,e,max(0.0,dot(b-a,na)));
+}
+`+surface.replace(/(float|vec3|vec4) (\w+)\(([^)]*)\)\{/g,(_,type,name,args)=>'fn '+name+'('+args.split(',').map(a=>a.split(' ').reverse().join(':')).join(',')+')->'+type+'{')
+.replace(/(int|float|vec3|vec4) (\w+)=/g,'var $2:$1=').replaceAll(':int=',':i32=').replaceAll('float','f32').replaceAll('inversesqrt','inverseSqrt').replace(/vec([234])/g,'vec$1f')+`
 @fragment fn fs(i:Output)->@location(0) vec4f{
+ let footprint=fwidth(i.p);
  if(i.edge<0.0){
-  if(ubo.eye.y< -6.73){discard;}
-  let alpha=ground(i.p);
-  return vec4f(vec3f(.075,.084,.116)*alpha,alpha);
+  if(ubo.eye.y<${floorY}){discard;}
+  return floorShadow(i.p,ubo.power);
  }
- return vec4f(shade(i.p,i.n,i.edge,ubo.eye.xyz,ubo.color.xyz,ubo.params,i.coord.xy,i.gap,i.light),1.);
+ return vec4f(shade(i.p,i.n,i.edge,ubo.eye.xyz,ubo.color.xyz,ubo.params,i.coord.xy,i.gap,ubo.power,footprint),1.);
 }`

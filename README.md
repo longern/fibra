@@ -4,7 +4,7 @@
 
 使用 Node.js 22.12 或更高版本，在项目目录运行 `npm ci` 和 `npm run dev`。访问 http://localhost:3000 。`npm run build` 生成 dist，可部署到 HTTPS 站点根目录或项目子目录。WebGPU 需要安全上下文，浏览器无可用适配器时使用 WebGL 2。
 
-单指拖动旋转，双指捏合缩放，双指同向移动平移，滚轮或加减按钮缩放，顶部选全身、上身、手部或足部。手部和足部特写以模特左侧为中心。保存图片会导出当前相机画面，使用纯色背景。
+单指拖动旋转，双指捏合缩放，双指同向移动平移，滚轮或加减按钮缩放，顶部选全身、上身、手部或足部。手部和足部特写以模特左侧为中心。在「摄影棚灯光」里切换标准棚拍、左侧主光或柔和正光，观察同一件衣服的亮带和投影。保存图片会导出当前相机画面，使用纯色背景。
 
 ## 数据与算法
 
@@ -13,7 +13,7 @@ tools/source 包含 MakeHuman 官方仓库的 CC0 资源，版权信息保留在
 - [hm08 基础网格](https://github.com/makehumancommunity/makehuman/blob/master/makehuman/data/3dobjs/base.obj)
 - [成年亚洲男性体型和肌肉形变](https://github.com/makehumancommunity/makehuman/tree/master/makehuman/data/targets/macrodetails)
 
-网页直接使用预计算的 public/form.bin 和 public/light.bin，无需 Python。需要重新生成时安装 NumPy、SciPy、Pillow，在根目录运行 python tools/model.py 和 python tools/swatches.py。
+网页读取 public/form.bin 的人体和衣服初始数据、public/caster.bin 的投影三角形索引，无需 Python。需要重新生成时安装 NumPy、SciPy、Pillow，在根目录运行 python tools/model.py 和 python tools/swatches.py。
 
 ## 弹力模拟
 
@@ -22,9 +22,18 @@ tools/source 包含 MakeHuman 官方仓库的 CC0 资源，版权信息保留在
 - 前片有 55 × 105 个独立节点。按平面版型计算经向、纬向和对角弹簧的原长，固定裁片边缘，内部节点可沿身体滑动。用人体正面深度场近似碰撞，计算 480 步后将布片映射到显示网格。
 - 头套按四片收窄的平面版型估算弹簧原长。其余衣身从贴身网格预缩，采用三维阻尼弹簧和局部接触平面。指端和趾端减小位移，裆底单独求解固定边缘的张力曲面。主网格运行 120 步。
 - 打开「查看离体间隙」观察显示网格相对初始接触面的法向投影，色标在 10 毫米饱和。模型单位约为 10 厘米。该图不能用于推算衣服压力。运行 `node check.mjs` 检查拓扑、数值、张力切换和重复性。
-- 两个面光源的可见度在模型生成时预计算，实时着色叠加方向性织物反射、轮廓光和解析足底阴影。
 
 该演示没有模拟动作、全衣自碰撞或各裁片通过缝线传力。领口和头顶有固定点，肢体和后背没有独立平面版型。光照及材料参数未用实测样布校准，适合外观对比，不用于打版或压力预测。
+
+## 摄影棚光照
+
+WebGPU 和 WebGL 2 共用一套实时物理着色模型。默认使用鸢尾蓝油光莱卡和白色背景。切换灯光只改变四盏矩形柔光箱的相对功率，灯的位置固定在场景中，转动相机可以观察反光随视角移动。
+
+- `studio.js` 定义灯的中心、尺寸、方向、相对辐亮度和三个预设。按发光面积采样，用灯面和接收面的余弦因子以及距离平方反比计算直接光。所有光照在线性空间累加，输出前压缩高亮并转换到 sRGB。
+- `shader.js` 使用各向异性 GGX 微表面分布、Smith 遮蔽和 Schlick 菲涅耳近似。不同面料改变经纬向粗糙度、纱线染色反射和纹理。纱线方向根据裁片位置估计。油光布的反射参数由照片估计，没有样布的实测反射分布。
+- `render.js` 为每盏灯生成 6 张透视深度图。投影用的简化三角形直接引用弹力求解后的顶点。衣形改变后重建深度图，转动相机或改变灯功率时复用。拖动时降低分辨率并简化阴影过滤，静止和导出时恢复。
+- `ground.js` 在工作线程中对同样的四盏灯分别采样 96 次，把当前衣服的投影光栅化到地面，按各盏灯被遮挡的辐照度比例合成白底软阴影。运行 `node check-light.mjs` 检查采样能量、投影方向和空场景。
+- 环境反射使用与灯光功率关联的漫反射补光和预估环境遮蔽。地面用作投影接收面。此实现不计算多次间接反射，未进行路径追踪。有限采样和简化投影网格可能让特写中的阴影边缘出现误差。
 
 ## 视觉参考
 
@@ -33,6 +42,7 @@ tools/source 包含 MakeHuman 官方仓库的 CC0 资源，版权信息保留在
 - [Blue Moon Fabrics · Venom Shiny Look Spandex](https://bluemoonfabrics.com/products/venom-shiny-look-spandex-fabric-blue-moon-fabrics)
 - [Blue Moon Fabrics · Shiny Nylon Spandex](https://bluemoonfabrics.com/products/shiny-nylon-spandex-fabric-blue-moon-fabrics)
 - [Fabric Wholesale Direct · Shiny Milliskin Tricot](https://fabricwholesaledirect.com/products/shiny-spandex-milliskin-tricot-fabric)
+- [Sportek · Nylon LYCRA® Flash Cire Tricot](https://sportek.com/products/f-cr32l-sportek-nylon-lycra-flash-cire-tricot)
 
 ## GitHub Pages
 

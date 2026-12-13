@@ -1,6 +1,7 @@
 import {setup} from './render.js'
 const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)]
 const paths={
+ light:'M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5',
  camera:'M3 7h4l2-3h6l2 3h4v13H3z M16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
  shirt:'M14.5 4a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M3 8l6 1v5L7 22m14-14-6 1v5l2 8M9 9h6',
  layers:'M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5',
@@ -14,16 +15,18 @@ const paths={
 }
 all('[data-icon]').forEach(el=>el.innerHTML='<svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[el.dataset.icon]+'"/></svg>')
 const fabrics=[['油光莱卡',86,72],['哑光弹力布',9,60],['丝光缎面',51,47],['透气网布',16,54]]
-const colors=[['竞速蓝','#103ab2'],['曜石黑','#202229'],['银灰','#9096a0'],['珍珠白','#ebeced'],['烈焰红','#cf263d'],['松石绿','#078077'],['紫罗兰','#804ac8']]
-const views=[[0,.73,.45,1,.29,.03],[0,4.6,.42,2.75,.28,.02],[3,.87,.91,6,1,.16],[1.88,-6.23,1.28,7.8,.32,.62]]
-const state={}
+const colors=[['鸢尾蓝','#505bc7'],['曜石黑','#202229'],['银灰','#9096a0'],['珍珠白','#ebeced'],['烈焰红','#cf263d'],['松石绿','#078077'],['紫罗兰','#804ac8']]
+const views=[[0,.73,.45,1,.16,.022],[0,4.6,.42,2.75,.16,.02],[2.13,.82,1.57,6,.84,.16],[1.89,-6.23,.84,7.8,.55,.62]]
+const state={studio:0}
 let draw,part=0,spin=false,frame
-let gestureFrame
+let gestureFrame,settleTimer
 function gestureRender(){
- if(!gestureFrame)gestureFrame=requestAnimationFrame(()=>{gestureFrame=0;render()})
+ clearTimeout(settleTimer)
+ if(!gestureFrame)gestureFrame=requestAnimationFrame(()=>{gestureFrame=0;render(true)})
+ settleTimer=setTimeout(()=>render(),150)
 }
-const render=()=>{
- draw?.(state)
+const render=(moving=false)=>{
+ draw?.({...state,moving:moving===true})
 }
 function select(selector,i,cls='active'){all(selector).forEach((b,j)=>{b.classList.toggle(cls,i===j);b.setAttribute('aria-pressed',i===j)})}
 function setPart(i){
@@ -37,7 +40,7 @@ function setFabric(i){
  state.type=i;select('#fabrics button',i)
  for(const [key,value] of Object.entries({gloss,tension})){
   const slider=$('#'+key);slider.value=value
-  slider.oninput=()=>{state[key]=slider.value/100;slider.previousElementSibling.value=slider.value+'%';slider.style.setProperty('--v',slider.value+'%');render()}
+  slider.oninput=event=>{state[key]=slider.value/100;slider.previousElementSibling.value=slider.value+'%';slider.style.setProperty('--v',slider.value+'%');if(event)render()}
   slider.oninput()
  }
 }
@@ -49,25 +52,30 @@ function setColor(i,name,c){
 }
 fabrics.forEach(([name],i)=>{
  const b=document.createElement('button');b.textContent=name;b.style.backgroundImage='linear-gradient(transparent 35%,#080c16ba),url(./f'+i+'.webp)'
- b.onclick=()=>setFabric(i);$('#fabrics').append(b)
+ b.onclick=()=>{setFabric(i);render()};$('#fabrics').append(b)
 })
 colors.forEach(([name,c],i)=>{
  const b=document.createElement('button');b.title=name;b.style.background=c;b.onclick=()=>setColor(i,name,c);$('#colors').append(b)
 })
-$('#colors').insertAdjacentHTML('beforeend','<span><input aria-label="自定义颜色" type="color" value="#103ab2"></span>')
+$('#colors').insertAdjacentHTML('beforeend','<span><input aria-label="自定义颜色" type="color" value="#505bc7"></span>')
 $('#colors input').oninput=e=>setColor(7,e.target.value.toUpperCase(),e.target.value)
 all('.parts button').forEach((b,i)=>b.onclick=()=>setPart(i))
 all('.view').forEach((b,i)=>b.onclick=()=>{stop();select('.view',i);state.angle=i*Math.PI/2;state.tilt=part===3?.49:.02;render()})
-function stop(){spin=false;cancelAnimationFrame(frame);$('#spin').classList.remove('active')}
+function stop(){const wasSpinning=spin;spin=false;cancelAnimationFrame(frame);$('#spin').classList.remove('active');if(wasSpinning)render()}
 $('#spin').onclick=()=>{
  if(spin)return stop()
  spin=true;select('.view',-1);$('#spin').classList.add('active')
  let last=performance.now()
- function animate(t){state.angle+=(t-last)*.00052;last=t;render();frame=requestAnimationFrame(animate)}
+ function animate(t){state.angle+=(t-last)*.00052;last=t;render(true);frame=requestAnimationFrame(animate)}
  frame=requestAnimationFrame(animate)
 }
 $('#gap').onclick=()=>{state.gaps=!state.gaps;$("#scale").hidden=!state.gaps;$("#gap").textContent=state.gaps?'返回面料视图':'查看离体间隙';$("#gap").setAttribute('aria-pressed',state.gaps);render()}
-$('#reset').onclick=()=>{if(state.gaps)$("#gap").click();setFabric(0);setColor(0,...colors[0])}
+function setStudio(i){
+ state.studio=i
+ select('.lighting button',i)
+}
+all('.lighting button').forEach((b,i)=>b.onclick=()=>{setStudio(i);render()})
+$('#reset').onclick=()=>{setStudio(0);if(state.gaps)$("#gap").click();setFabric(0);setColor(0,...colors[0])}
 $('#reset').click();setPart(0)
 $('#home').onclick=()=>setPart(part)
 const stage=$('#stage')
@@ -113,10 +121,10 @@ stage.onpointerup=stage.onpointercancel=stage.onlostpointercapture=e=>pointers.d
 $('#save').onclick=()=>{
  render()
  const src=$('canvas'),out=document.createElement('canvas');out.width=src.width;out.height=src.height
- const ctx=out.getContext('2d');ctx.fillStyle='#e8eaee';ctx.fillRect(0,0,out.width,out.height);ctx.drawImage(src,0,0)
+ const ctx=out.getContext('2d');ctx.fillStyle='#fcfcfd';ctx.fillRect(0,0,out.width,out.height);ctx.drawImage(src,0,0)
  const a=document.createElement('a');a.href=out.toDataURL();a.download='FIBRA.png';a.click()
 }
 try{
  draw=await setup();render();$('#loading').textContent='正在计算布料形状…'
- new ResizeObserver(render).observe(stage)
+ new ResizeObserver(()=>render()).observe(stage)
 }catch(err){console.error(err);$('#loading').textContent='无法初始化 3D 渲染，请启用硬件加速'}
