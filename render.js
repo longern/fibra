@@ -24,16 +24,16 @@ async function gpu([vertices,indices,count,,,proxy],lost){
  const format=navigator.gpu.getPreferredCanvasFormat()
  const shader=device.createShaderModule({code:wgsl})
  const buffers=[{arrayStride:52,attributes:[0,1,2,3,4].map(i=>({shaderLocation:i,offset:i*12,format:i===4?'float32':'float32x3'}))}]
- // WebGPU supports one or four coverage samples. Resolve only the visible
- // pass when stationary, keeping interaction and shadow maps single-sampled.
- const scene=count=>device.createRenderPipelineAsync({
-  layout:'auto',vertex:{module:shader,entryPoint:'vs',buffers},
-  fragment:{module:shader,entryPoint:'fs',targets:[{format}]},
-  multisample:{count},
-  depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'}
- })
- const [preview,still,shadowPipeline]=await Promise.all([
-  scene(1),scene(4),
+ // Keep silhouette coverage during motion. The existing resolution and
+ // shadow filtering budgets still limit the cost of interactive frames.
+ const sampleCount=4
+ const [scene,shadowPipeline]=await Promise.all([
+  device.createRenderPipelineAsync({
+   layout:'auto',vertex:{module:shader,entryPoint:'vs',buffers},
+   fragment:{module:shader,entryPoint:'fs',targets:[{format}]},
+   multisample:{count:sampleCount},
+   depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'}
+  }),
   device.createRenderPipelineAsync({
    layout:'auto',vertex:{module:shader,entryPoint:'caster',buffers},
    depthStencil:{format:'depth16unorm',depthWriteEnabled:true,depthCompare:'less'}
@@ -56,24 +56,22 @@ async function gpu([vertices,indices,count,,,proxy],lost){
  const floorMap=device.createTexture({format:'rgba8unorm',size:[floorSize,floorSize*2],usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST})
  const linear=device.createSampler({minFilter:'linear',magFilter:'linear'})
  const shadowGroup=device.createBindGroup({layout:shadowPipeline.getBindGroupLayout(0),entries:[lightEntry]})
- const bind=pipeline=>device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[
+ const sceneGroup=device.createBindGroup({layout:scene.getBindGroupLayout(0),entries:[
   {binding:0,resource:{buffer:ub}},lightEntry,{binding:2,resource:shadows.createView()},{binding:3,resource:sampler},
   {binding:4,resource:floorMap.createView()},{binding:5,resource:linear}
  ]})
- const fastGroup=bind(preview),stillGroup=bind(still)
  let depth,color,dirty=true
- return (values,update,ground,moving)=>{
+ return (values,update,ground)=>{
   if(update){
    device.queue.writeBuffer(vb,0,update)
    device.queue.writeTexture({texture:floorMap},ground,{bytesPerRow:4*floorSize},[floorSize,floorSize*2])
    dirty=true
   }
-  const sampleCount=moving?1:4
-  if(depth?.width!==canvas.width||depth?.height!==canvas.height||depth?.sampleCount!==sampleCount){
+  if(depth?.width!==canvas.width||depth?.height!==canvas.height){
    depth?.destroy();color?.destroy()
    const target={size:size(),sampleCount,usage:GPUTextureUsage.RENDER_ATTACHMENT}
    depth=device.createTexture({...target,format:'depth24plus'})
-   color=moving?null:device.createTexture({...target,format})
+   color=device.createTexture({...target,format})
   }
   device.queue.writeBuffer(ub,0,values)
   const cmd=device.createCommandEncoder()
@@ -88,13 +86,12 @@ async function gpu([vertices,indices,count,,,proxy],lost){
    dirty=false
   }
   const screen=ctx.getCurrentTexture().createView()
-  const attachment=color?{view:color.createView(),resolveTarget:screen,storeOp:'discard'}:{view:screen,storeOp:'store'}
   const pass=cmd.beginRenderPass({
-   colorAttachments:[{...attachment,loadOp:'clear',clearValue:[0,0,0,0]}],
+   colorAttachments:[{view:color.createView(),resolveTarget:screen,storeOp:'discard',loadOp:'clear',clearValue:[0,0,0,0]}],
    depthStencilAttachment:{view:depth.createView(),depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'discard'}
   })
-  pass.setPipeline(moving?preview:still)
-  pass.setBindGroup(0,moving?fastGroup:stillGroup)
+  pass.setPipeline(scene)
+  pass.setBindGroup(0,sceneGroup)
   pass.setVertexBuffer(0,vb);pass.setIndexBuffer(ib,'uint32');pass.drawIndexed(count);pass.end()
   device.queue.submit([cmd.finish()])
  }
@@ -175,7 +172,7 @@ export async function setup(){
   if(!response.ok)throw Error('Mesh unavailable: '+name)
   return response.arrayBuffer()
  })))
- let draw,last,id=0,settings,ground,inMotion=false
+ let draw,last,id=0,settings,ground
  const loading=document.querySelector("#loading")
  if(loading)canvas.style.visibility="hidden"
  const worker=new Worker(new URL('./worker.js',import.meta.url),{type:'module'})
@@ -185,7 +182,7 @@ export async function setup(){
   if(data.id!==id)return
   mesh[0].set(data.buffer)
   ground=data.ground
-  draw(last,data.buffer,ground,inMotion)
+  draw(last,data.buffer,ground)
   canvas.style.visibility="visible"
   if(loading)loading.hidden=true
   status.textContent='已完成'
@@ -221,7 +218,6 @@ export async function setup(){
   camera.position.set(cx+distance*Math.sin(angle),height+tilt*distance,cz+distance*Math.cos(angle))
   camera.lookAt(cx,height,cz);camera.updateMatrixWorld();camera.updateProjectionMatrix()
   last=new Float32Array([...camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse).elements,...camera.position.toArray(),1,...color,1,type,gloss,moving?0:1,gaps?1:0,...powers[studio]])
-  inMotion=moving
-  if(ground)draw(last,null,null,moving)
+  if(ground)draw(last)
  }
 }
