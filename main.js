@@ -18,15 +18,18 @@ const colors=[['竞速蓝','#103ab2'],['曜石黑','#202229'],['银灰','#9096a0
 const views=[[0,.73,.45,1,.29,.03],[0,4.6,.42,2.75,.28,.02],[3,.87,.91,6,1,.16],[1.88,-6.23,1.28,7.8,.32,.62]]
 const state={}
 let draw,part=0,spin=false,frame
+let gestureFrame
+function gestureRender(){
+ if(!gestureFrame)gestureFrame=requestAnimationFrame(()=>{gestureFrame=0;render()})
+}
 const render=()=>{
  draw?.(state)
- $('.shadow').hidden=part!==0||state.zoom!==1
 }
 function select(selector,i,cls='active'){all(selector).forEach((b,j)=>{b.classList.toggle(cls,i===j);b.setAttribute('aria-pressed',i===j)})}
 function setPart(i){
  part=i
  const [cx,height,cz,zoom,angle,tilt]=views[i]
- Object.assign(state,{cx,height,cz,zoom,angle,tilt})
+ Object.assign(state,{cx,height,cz,zoom,angle,tilt,baseZoom:zoom,panX:0,panY:0})
  select('.parts button',i,'selected');select('.view',0);stop();render()
 }
 function setFabric(i){
@@ -69,21 +72,44 @@ $('#reset').click();setPart(0)
 $('#home').onclick=()=>setPart(part)
 const stage=$('#stage')
 $('#full').onclick=()=>document.fullscreenElement?document.exitFullscreen():stage.requestFullscreen()
-function zoom(r){state.zoom=Math.max(views[part][3]*.91,Math.min(10,state.zoom*r));render()}
+function zoom(r,from=[0,0],to=from){
+ const old=state.zoom
+ state.zoom=Math.max(views[part][3]*.8,Math.min(22,old*r))
+ const factor=state.zoom/old
+ state.panX=to[0]-(from[0]-state.panX)*factor
+ state.panY=to[1]-(from[1]-state.panY)*factor
+ gestureRender()
+}
 $('#plus').onclick=()=>zoom(1.15);$('#minus').onclick=()=>zoom(1/1.15)
-stage.onwheel=e=>{e.preventDefault();zoom(Math.exp(-e.deltaY*.001)) }
-let drag
+function point(e){
+ const rect=stage.getBoundingClientRect()
+ return [e.clientX-rect.left-rect.width/2,e.clientY-rect.top-rect.height/2]
+}
+stage.onwheel=e=>{e.preventDefault();zoom(Math.exp(-e.deltaY*.001),point(e))}
+const pointers=new Map()
+function pair(){
+ const [[x,y],[u,v]]=pointers.values()
+ return {center:[(x+u)/2,(y+v)/2],span:Math.max(5,Math.hypot(x-u,y-v))}
+}
 stage.onpointerdown=e=>{
- if(e.target.tagName!=='CANVAS')return
- stage.setPointerCapture(e.pointerId);stop();drag=e
+ if(e.target.tagName!=='CANVAS'||pointers.size>=2)return
+ stage.setPointerCapture(e.pointerId);stop();pointers.set(e.pointerId,point(e))
 }
 stage.onpointermove=e=>{
- if(!drag)return
- select('.view',-1);state.angle-=(e.clientX-drag.clientX)*.009
- state.tilt=Math.max(-.75,Math.min(1.15,state.tilt+(e.clientY-drag.clientY)*.005))
- drag=e;render()
+ if(!pointers.has(e.pointerId))return
+ const prev=pointers.get(e.pointerId),next=point(e)
+ const before=pointers.size===2?pair():null
+ pointers.set(e.pointerId,next)
+ if(before){
+  const after=pair()
+  zoom(after.span/before.span,before.center,after.center)
+  return
+ }
+ select('.view',-1);state.angle-=(next[0]-prev[0])*.009
+ state.tilt=Math.max(-.75,Math.min(1.15,state.tilt+(next[1]-prev[1])*.005))
+ gestureRender()
 }
-stage.onlostpointercapture=()=>drag=null
+stage.onpointerup=stage.onpointercancel=stage.onlostpointercapture=e=>pointers.delete(e.pointerId)
 $('#save').onclick=()=>{
  render()
  const src=$('canvas'),out=document.createElement('canvas');out.width=src.width;out.height=src.height
@@ -91,6 +117,6 @@ $('#save').onclick=()=>{
  const a=document.createElement('a');a.href=out.toDataURL();a.download='FIBRA.png';a.click()
 }
 try{
- draw=await setup();render();$('#loading').hidden=true
+ draw=await setup();render();$('#loading').textContent='正在计算布料形状…'
  new ResizeObserver(render).observe(stage)
 }catch(err){console.error(err);$('#loading').textContent='无法初始化 3D 渲染，请启用硬件加速'}
