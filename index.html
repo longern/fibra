@@ -1,56 +1,83 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>FIBRA · 面料实验室</title>
 <link rel="icon" href="data:,">
-  <script type="module" crossorigin src="./assets/index-7mjzU3Wq.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-DLl7JNjc.css">
+  <script type="module" crossorigin src="./assets/index-hyjGy_Hw.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-D73cZfg3.css">
 </head>
 <body>
 <header>
  <b class="brand"><svg viewBox="0 0 42 26" fill="currentColor"><path d="M0 26 13 0H21L8 26ZM12 26 25 0H33L20 26ZM24 26 37 0H45L32 26Z"/></svg>FIBRA</b>
  <span class="divider"></span><strong>面料实验室</strong>
  <span id="engine">WebGPU</span>
+ <button id="expand" title="全屏查看" aria-label="全屏查看" data-icon="full"></button>
  <button id="save"><i data-icon="camera"></i>保存图片</button>
 </header>
 <main>
  <section id="stage">
   <canvas aria-label="全包连体衣三维男模"></canvas>
   <div class="tag"><i data-icon="shirt"></i>男款全包连体衣</div>
-  <div class="parts"><button class="selected">全身</button><button>上身</button><button>手部</button><button>足部</button></div>
+  <div id="quick"></div>
+  <button id="leave" aria-label="退出全屏" data-icon="exit"></button>
   <div id="loading">正在载入模型…</div>
+  <span id="progress" role="status" hidden></span>
   <div id="scale" hidden>额外间隙　0 mm <b></b> ≥ 10 mm</div>
-  <div class="zoom float">
-   <button title="放大" id="plus" data-icon="plus"></button>
-   <button title="缩小" id="minus" data-icon="minus"></button>
-   <button title="重置视角" id="home" data-icon="focus"></button>
+  <div id="camera-tools">
+   <div class="parts" role="group" aria-label="观看部位"><button class="selected">全身</button><button>上身</button><button>手部</button><button>足部</button></div>
+   <div class="zoom float">
+    <button title="放大" id="plus" data-icon="plus"></button>
+    <button title="缩小" id="minus" data-icon="minus"></button>
+    <button title="重置视角" id="home" data-icon="focus"></button>
+   </div>
+   <nav class="float" aria-label="观看方向">
+    <button id="spin" title="自动旋转" data-icon="spin"></button>
+    <span class="divider"></span>
+    <button class="view active">正面</button><button class="view">侧面</button><button class="view">背面</button>
+    <span class="divider"></span>
+    <button id="full" title="全屏查看" data-icon="full"></button>
+   </nav>
   </div>
-  <nav class="float">
-   <button id="spin" title="自动旋转" data-icon="spin"></button>
-   <span class="divider"></span>
-   <button class="view active">正面</button><button class="view">侧面</button><button class="view">背面</button>
-   <span class="divider"></span>
-   <button id="full" title="全屏查看" data-icon="full"></button>
-  </nav>
  </section>
- <aside>
-  <h2><i data-icon="layers"></i>面料选择<button id="reset"><i data-icon="reset"></i>重置</button></h2>
-  <div id="fabrics"></div>
-  <hr>
-  <h2><i data-icon="palette"></i>面料颜色<small id="colorname"></small></h2>
-  <div id="colors"></div>
-  <hr>
-  <h2><i data-icon="sliders"></i>材质参数</h2>
-  <label>光泽度<output></output><input id="gloss" type="range"></label>
-  <label>拉伸张力<output></output><input id="tension" type="range"></label>
-  <div class="sim">弹力模拟 <span id="status">准备中</span><button id="gap" aria-pressed="false">查看离体间隙</button></div>
-  <hr>
-  <h2><i data-icon="light"></i>摄影棚灯光</h2>
-  <div class="lighting" role="group" aria-label="摄影棚灯光">
-   <button class="active" aria-pressed="true">标准棚拍</button>
-   <button aria-pressed="false">左侧主光</button>
-   <button aria-pressed="false">柔和正光</button>
+ <aside aria-label="调节选项">
+  <div id="sheet">
+   <button id="collapse" title="收起面板" aria-label="收起面板" data-icon="down"></button>
+   <div id="material" class="panel">
+    <h2><i data-icon="layers"></i>面料选择<button id="reset"><i data-icon="reset"></i>重置</button></h2>
+    <div id="fabrics"></div>
+   </div>
+   <hr>
+   <div id="tint" class="panel">
+    <h2><i data-icon="palette"></i>面料颜色<small id="colorname"></small></h2>
+    <div id="colors"></div>
+   </div>
+   <hr>
+   <div id="surface" class="panel">
+    <h2><i data-icon="sliders"></i>材质参数</h2>
+    <label>光泽度<output></output><input id="gloss" type="range"></label>
+    <label>拉伸张力<output></output><input id="tension" type="range"></label>
+    <div class="sim">弹力模拟 <span id="status">准备中</span><button id="gap" aria-pressed="false">查看离体间隙</button></div>
+   </div>
+   <hr>
+   <div id="studio" class="panel">
+    <h2><i data-icon="light"></i>摄影棚灯光</h2>
+    <div class="lighting" role="group" aria-label="摄影棚灯光">
+     <button class="active" aria-pressed="true">标准棚拍</button>
+     <button aria-pressed="false">左侧主光</button>
+     <button aria-pressed="false">柔和正光</button>
+    </div>
+   </div>
+   <div id="viewpoint" class="panel">
+    <h2><i data-icon="cube"></i>观看视角</h2>
+   </div>
+  </div>
+  <div id="dock" role="group" aria-label="工作台">
+   <button aria-controls="material" aria-expanded="false"><i id="sample"></i>面料</button>
+   <button aria-controls="tint" aria-expanded="false"><i id="chip"></i>颜色</button>
+   <button aria-controls="surface" aria-expanded="false"><i data-icon="sliders"></i>参数</button>
+   <button aria-controls="studio" aria-expanded="false"><i data-icon="light"></i>灯光</button>
+   <button aria-controls="viewpoint" aria-expanded="false"><i data-icon="cube"></i>视角</button>
   </div>
  </aside>
 </main>
