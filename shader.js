@@ -1,9 +1,8 @@
 import {samplesPerBox,layers,floorY,floorExtent} from './studio.js'
-import {widths} from './pattern.js'
-const seamWidths=widths.slice(1).map(([y,w],i)=>{
- const [prev,from]=widths[i]
- return '  panelWidth+='+ (w-from).toFixed(5)+'*clamp((y-'+prev.toFixed(4)+')/'+(y-prev).toFixed(4)+',0.0,1.0);'
-}).join('\n')
+import {widths,curve} from './pattern.js'
+const seamWidths=curve(widths).map(([y,change])=>
+ '  panelWidth+='+change.toFixed(7)+'*roundedCut(row - '+y.toFixed(4)+');'
+).join('\n')
 // Shared studio lighting and fabric functions, compiled for WGSL or GLSL.
 const surface = `
 float bell(float x){return exp(-x*x);}
@@ -73,10 +72,15 @@ vec4 illuminate(vec3 p,vec3 n,vec3 v,vec3 warp,vec3 albedo,vec3 f0,float ax,floa
  vec3 diffuse=albedo*(vec3(1.0)-f0)*.91*(direct/3.14159265+room*ao);
  return vec4(displayColor(diffuse+specular),1.0);
 }
+float roundedCut(float d){
+ if(d<-.105){return 0.0;}
+ if(d>.105){return d;}
+ return (d+.105)*(d+.105)/.42;
+}
 float stitch(float d,float t){
  return .32*bell(d/.012)+.25*bell((abs(d)-.032)/.008)*smoothstep(-.75,.0,sin(t*166.0));
 }
-vec3 shade(vec3 p,vec3 normal,float edge,vec3 eye,vec3 color,vec4 params,vec2 pixel,float gap,vec4 power,vec3 footprint){
+vec3 shade(vec3 p,vec3 patternPos,vec3 normal,float edge,vec3 eye,vec3 color,vec4 params,vec2 pixel,float gap,vec4 power,vec3 footprint){
  vec3 v=normalize(eye-p);
  vec3 n=normalize(normal);
  float x=abs(p.x);
@@ -88,31 +92,51 @@ vec3 shade(vec3 p,vec3 normal,float edge,vec3 eye,vec3 color,vec4 params,vec2 pi
  float gloss=params.y;
  float seam=0.0;
  vec3 base=color;
- float band=abs(y-6.935);
+ // Trace the actual collar in material coordinates. Finishing and
+ // stitching follow the cut as the cloth slides, even under tension.
+ float neckZ=patternPos.z-.395;
+ float neckR=max(.01,length(vec2(patternPos.x,neckZ)));
+ float neckCos=neckZ/neckR;
+ float join=patternPos.y-(6.956-.255*neckCos-.225*neckCos*neckCos);
+ float band=abs(join);
+ float bodySide=1.0-smoothstep(-.015,.01,join);
  {
+  float row=y+(1.0-smoothstep(1.35,2.45,y))*(z-1.35);
   float panelWidth=${widths[0][1]};
 ${seamWidths}
-  float rag=(x-.69-.77*(6.38-y)+.105*(6.1-y)*(6.1-y))*.8;
-  float arm=(1.0-smoothstep(6.15,6.56,y))*smoothstep(4.64,5.28,y)*smoothstep(.23,.66,abs(z-.24));
-  float panel=x-1.26-.116*(y-2.54)*(y-2.54);
-  float side=smoothstep(1.3,2.1,y)*(1.0-smoothstep(3.88,4.55,y))*smoothstep(.32,.84,abs(z-.28));
-  seam=stitch(rag,y)*arm+stitch(band-.031,x+y+z)+stitch(panel,y)*side;
-  float chestPanel=smoothstep(.67,.94,z)*smoothstep(1.08,1.16,y)*(1.0-smoothstep(6.31,6.49,y));
-  seam=mix(seam,stitch(x-panelWidth,y)+stitch(band-.031,x+y+z),chestPanel);
-  // The four meridional joins are shared by the hood gores.
-  float hoodSeam=abs(x-abs(z-.68))*.7071;
-  seam+=stitch(hoodSeam,y)*smoothstep(7.02,7.22,y)*(1.0-smoothstep(9.43,9.58,y))*.58;
-  float rib=1.0-smoothstep(.02,.035,band);
-  float rear=1.0-smoothstep(-.16,.22,z);
-  float zip=rear*smoothstep(1.75,2.05,y)*(1.0-smoothstep(6.85,7.0,y));
-  seam+=zip*(stitch(x-.057,y)+.21*bell(x/.045)*(.7+.3*cos(y*157.0)));
+  // Raglan joins land on the neckline. The hood gores are offset
+  // along the rim to keep several seam allowances from stacking up.
+  float rear=1.0-smoothstep(.19,.45,z);
+  float frontWidth=panelWidth;
+  float forward=smoothstep(.49,.88,z)*smoothstep(.28,.61,row);
+  float rearWidth=1.51-.44*(y-5.17)-.028*(y-5.17)*(y-5.17);
+  float back=smoothstep(4.52,5.12,y)*rear;
+  float torso=stitch(x-frontWidth,y)*forward+stitch(x-rearWidth,y)*back;
+  float hoodAxis=mix(.395,.68,smoothstep(6.98,7.59,patternPos.y));
+  float gore=mix(.77,1.0,smoothstep(6.85,7.59,patternPos.y));
+  float hoodJoin=abs(abs(patternPos.x)-gore*abs(patternPos.z-hoodAxis))*.7071;
+  float hood=stitch(hoodJoin,patternPos.y)*.63*(1.0-smoothstep(9.43,9.58,y));
+  seam=bodySide*torso+(1.0-bodySide)*hood;
+  // Low-profile twin-needle finish, 3.6 mm between the two rows.
+  float arc=atan(abs(patternPos.x),neckZ+.00001)*.70;
+  float pick=smoothstep(-.45,.42,cos(arc*190.0));
+  float topstitch=bell((band-.018)/.0065);
+  seam+=.24*bell(join/.012)+(.09+.19*pick)*topstitch;
+  // Shallow seam relief follows the surface tangent. The upper and
+  // lower lips of the flat join catch opposite sides of a softbox.
+  vec3 across=vec3(0.0,1.0,0.0)-n*n.y;
+  float relief=join/.014*bell(join/.014)-.4*sign(join)*(band-.018)/.0065*topstitch;
+  float resolved=1.0-smoothstep(.015,.06,footprint.y);
+  n=normalize(n-.14*resolved*relief*across);
+  float zip=rear*smoothstep(1.75,2.05,y)*(1.0-smoothstep(7.82,7.96,y));
+  seam+=zip*(stitch(x-.051,y)+.20*bell(x/.041)*(.7+.3*cos(y*157.0)));
   seam+=stitch(y-1.35+.18*(x-2.9),z+x)*smoothstep(2.3,2.65,x);
   seam+=stitch(y+5.74,z+x);
   float toeZ=z-mix(.56,-.33,step(0.0,p.x));
   float toeX=x-mix(2.33,1.34,step(0.0,p.x));
   seam+=stitch(toeZ-1.67+.32*toeX,x+y)*(1.0-smoothstep(-6.29,-6.05,y));
 
-  base*=1.0-.024*rib-.045*side*smoothstep(.0,.03,panel)-.045*arm*smoothstep(.0,.03,rag);
+  base*=1.0-.025*topstitch;
   if(materialId>2.5){
    float hole=sin((x+.45*z)*104.0)*sin(y*132.0);
    float meshDetail=1.0-smoothstep(.009,.026,max(footprint.x+.45*footprint.z,footprint.y));
@@ -193,12 +217,12 @@ layout(location=1) in vec3 na;
 layout(location=2) in vec3 b;
 layout(location=3) in vec3 nb;
 layout(location=4) in float e;
-out vec3 p,n;
+out vec3 p,n,rest;
 out float edge,gap;
-void main(){p=b;n=nb;edge=e;gap=max(0.0,dot(b-a,na));gl_Position=m*vec4(p,1.);}
+void main(){p=b;rest=a;n=nb;edge=e;gap=max(0.0,dot(b-a,na));gl_Position=m*vec4(p,1.);}
 `
 export const fragment=glHeader+`
-in vec3 p,n;
+in vec3 p,n,rest;
 in float edge,gap;
 out vec4 frag;
 uniform highp sampler2DArrayShadow depths;
@@ -219,7 +243,7 @@ void main(){
   if(eye.y<${floorY})discard;
   frag=floorShadow(p,power);return;
  }
- frag=vec4(shade(p,n,edge,eye.xyz,color.xyz,params,gl_FragCoord.xy,gap,power,footprint),1.);}
+ frag=vec4(shade(p,rest,n,edge,eye.xyz,color.xyz,params,gl_FragCoord.xy,gap,power,footprint),1.);}
 `
 export const wgsl=`
 struct Uniforms {m:mat4x4f,eye:vec4f,color:vec4f,params:vec4f,power:vec4f}
@@ -243,17 +267,17 @@ fn clip(p:vec4f)->vec4f{return vec4f(p.xy,(p.z+p.w)*.5,p.w);}
 @vertex fn caster(@location(2) b:vec3f,@builtin(instance_index) i:u32)->@builtin(position) vec4f{
  return clip(lamps[i].vp*vec4f(b,1.));
 }
-struct Output {@builtin(position) coord:vec4f,@location(0) p:vec3f,@location(1) n:vec3f,@location(2) edge:f32,@location(3) gap:f32}
+struct Output {@builtin(position) coord:vec4f,@location(0) p:vec3f,@location(1) n:vec3f,@location(2) edge:f32,@location(3) gap:f32,@location(4) rest:vec3f}
 @vertex fn vs(@location(0) a:vec3f,@location(1) na:vec3f,@location(2) b:vec3f,@location(3) nb:vec3f,@location(4) e:f32)->Output{
- return Output(clip(ubo.m*vec4f(b,1.)),b,nb,e,max(0.0,dot(b-a,na)));
+ return Output(clip(ubo.m*vec4f(b,1.)),b,nb,e,max(0.0,dot(b-a,na)),a);
 }
 `+surface.replace(/(float|vec3|vec4) (\w+)\(([^)]*)\)\{/g,(_,type,name,args)=>'fn '+name+'('+args.split(',').map(a=>a.split(' ').reverse().join(':')).join(',')+')->'+type+'{')
-.replace(/(int|float|vec3|vec4) (\w+)=/g,'var $2:$1=').replaceAll(':int=',':i32=').replaceAll('float','f32').replaceAll('inversesqrt','inverseSqrt').replace(/vec([234])/g,'vec$1f')+`
+.replace(/(int|float|vec3|vec4) (\w+)=/g,'var $2:$1=').replaceAll(':int=',':i32=').replaceAll('atan(', 'atan2(').replaceAll('float','f32').replaceAll('inversesqrt','inverseSqrt').replace(/vec([234])/g,'vec$1f')+`
 @fragment fn fs(i:Output)->@location(0) vec4f{
  let footprint=fwidth(i.p);
  if(i.edge<0.0){
   if(ubo.eye.y<${floorY}){discard;}
   return floorShadow(i.p,ubo.power);
  }
- return vec4f(shade(i.p,i.n,i.edge,ubo.eye.xyz,ubo.color.xyz,ubo.params,i.coord.xy,i.gap,ubo.power,footprint),1.);
+ return vec4f(shade(i.p,i.rest,i.n,i.edge,ubo.eye.xyz,ubo.color.xyz,ubo.params,i.coord.xy,i.gap,ubo.power,footprint),1.);
 }`

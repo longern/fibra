@@ -57,6 +57,23 @@ dx,dy=abs(v[:,0])-2.43,v[:,1]-3.6
 v[:,0]=np.sign(x)*(2.43+dx*np.cos(bend)+dy*np.sin(bend))
 v[:,1]=3.6+dy*np.cos(bend)-dx*np.sin(bend)
 v[:,2]+=.32*arm*smoothstep((3.8-v[:,1])/2.7)
+# Relax the thumb towards the side of the index finger. Rotate the
+# metacarpal as a unit and blend across the web, keeping the tips rigid.
+xx,yy,zz=abs(v[:,0]),v[:,1],v[:,2]
+thumb=arm*((yy>.61)&(yy<1.30)&(zz-xx>-.31))
+hand_graph=graph(f,len(v))
+for _ in range(7):
+ thumb+=.7*(hand_graph@thumb-thumb)
+a=(.225+.022*np.sign(v[:,0]))*thumb
+dx,dy=xx-2.17,yy-1.31
+v[:,0]=np.sign(v[:,0])*(2.17+dx*np.cos(a)-dy*np.sin(a))
+v[:,1]=1.31+dx*np.sin(a)+dy*np.cos(a)
+# Give the fingertips a small amount of passive flexion and relax
+# the wrist towards the thigh instead of holding it in extension.
+a=(.18-.04*np.sign(v[:,0]))*arm*smoothstep((1.9-v[:,1])/1.20)
+dy,dz=v[:,1]-1.37,v[:,2]-1.34
+v[:,1]=1.37+dy*np.cos(a)-dz*np.sin(a)
+v[:,2]=1.34+dy*np.sin(a)+dz*np.cos(a)
 # Small shift of weight and outward rotation of the forward foot.
 # Hip and ankle weights are zero on the hand meshes.
 leg=smoothstep((.86-v[:,1])/1.17)*(1-smoothstep((X-2.0)/.56)*smoothstep((y-.05)/1.1))
@@ -83,6 +100,14 @@ v[:,2]+=front*.03*pec
 # Keep the natural abdomen; avoid adding isolated muscle ridges.
 v[:,0]*=1+.04*gauss((y-3.12)/1.3)*smoothstep((1.95-X)/.4)
 v[:,0]*=1+.018*gauss((y-5.1)/1.48)
+# Give the unisex base a broader lower pelvic support surface. Work in
+# a diagonal sagittal frame to keep the opening between the legs clear.
+along=(y-.98+z-.90)*np.sqrt(.5)
+outward=(z-.90-y+.98)*np.sqrt(.5)
+support=gauss((along-.17)/.58)*gauss(x/.54)*smoothstep((outward+.55)/.36)
+support*=smoothstep((z-.25)/.48)*smoothstep((y-.34)/.48)
+v[:,1]-=.145*support
+v[:,2]+=.180*support
 # Relaxation of a stretched membrane with normal contact constraints.
 # Narrow fingers and individual toes need much smaller offsets.
 # Average tiny isolated surface details where elastic spans the chest.
@@ -92,10 +117,27 @@ for _ in range(24):
  v[:,2]+=.68*area*(M@v[:,2]-v[:,2])
 x,y,z=v.T;X=abs(x)
 digits=np.maximum(smoothstep((-5.8-y)/.54),smoothstep((X-1.76)/.29)*smoothstep((2.3-y)/.8)*smoothstep((y+.7)/.55))
-offset=(.032-.024*digits)[:,None]
+# Distribute the very short edges of the nail beds and pelvic saddle
+# over the surrounding contact mesh before adding cloth thickness.
+saddle=gauss(x/.22)*gauss((y-.94)/.29)*gauss((z-.37)/.54)
+tip=digits*np.maximum(smoothstep((.38-y)/.47),smoothstep((.95-y)/.37)*smoothstep((z-1.71)/.28))
+seat=gauss(x/.30)*gauss((y-1.70)/.85)*smoothstep((.12-z)/.26)
+axilla=gauss((abs(x)-1.67)/.24)*gauss((y-5.46)/.43)
+blend=np.maximum.reduce([saddle,tip,axilla,seat])[:,None]
+for _ in range(20):
+ v+=.52*blend*(M@v-v)
+offset=(.032-.024*digits+.011*tip)[:,None]
 n=normals(v,f);M=graph(f,len(v))
 # The initial skin offset is the contact surface used by the browser solver.
-lo=v+n*offset
+offset_normal=n.copy()
+for _ in range(5):
+ offset_normal+=.6*blend*(M@offset_normal-offset_normal)
+lo=v+offset_normal*offset
+# Even the inflated contact envelope at the nail folds and in the
+# axilla where a direct offset can locally intersect its neighbours.
+for _ in range(12):
+ lo+=.5*blend*(M@lo-lo)
+n=normals(lo,f)
 hi=lo
 # Closed hood from a smoothed distance field of the head
 from scipy.ndimage import distance_transform_edt as edt,binary_fill_holes,gaussian_filter
@@ -125,6 +167,17 @@ radii=gaussian_filter1d(radii,1.25,axis=1,mode='wrap')
 radii=gaussian_filter1d(radii,1.0,axis=0)
 # End the regular rings before the pole.
 radii=radii[:-6];levels=levels[:-6]
+# Preserve the support of the bridge, brow and cheekbones beneath a
+# single opaque hood. These are collider dimensions, before relaxation.
+H=levels[:,None]
+A=angles[None,:]-.115
+U=np.sin(A)*radii
+face=smoothstep((np.cos(A)-.42)/.33)
+nasal=.082*gauss(U/.147)*gauss((H-8.05)/.148)+.035*gauss(U/.13)*gauss((H-8.25)/.255)
+brow=.050*gauss((H-8.46)/.1)*gauss((abs(U)-.285)/.21)
+cheek=.049*gauss((H-8.03)/.22)*gauss((abs(U)-.39)/.19)
+jaw=.052*gauss((H-7.55)/.235)*gauss((abs(U)-.46)/.195)
+radii+=face*(nasal+brow+cheek+jaw-.048*gauss((H-7.78)/.175)*gauss(U/.33))
 head=np.stack([radii*np.sin(angles),np.broadcast_to(levels[:,None],radii.shape),.68+radii*np.cos(angles)],2).reshape(-1,3)
 rows=np.arange(len(head)).reshape(-1,columns)
 pole=len(head)
@@ -133,38 +186,131 @@ other=np.roll(rows,-1,axis=1)
 hood=np.stack([rows[:-1],other[:-1],other[1:],rows[1:]],2).reshape(-1,4)
 cap=np.full(columns,pole)
 hood=np.vstack([hood,np.stack([rows[-1],other[-1],cap,cap],axis=1)])
-# Tuck the lower hood inward under the neck band
-head[:,[0,2]]+=(np.array([0,.42])-head[:,[0,2]])*.19*smoothstep((7.14-head[:,1:2])/.27)
-def fabric_normals(q):
+# Cut the opening down to the hollow at centre front and rise gently
+# to the shoulder and nape. Walk the actual free edges in winding order.
+from scipy.spatial import cKDTree
+def neckline(phi):
+ c=np.cos(phi)
+ return 6.956-.255*c-.225*c*c
+def polar(P):
+ return np.arctan2(P[:,0],P[:,2]-.395),np.hypot(P[:,0],P[:,2]-.395)
+angle,radius=polar(lo)
+distance=lo[:,1]-neckline(angle)
+body=f[distance[f].min(1)<-.02]
+edges=np.stack([body,np.roll(body,-1,1)],2).reshape(-1,2)
+_,first,counts=np.unique(np.sort(edges,axis=1),axis=0,return_index=True,return_counts=True)
+rim=edges[first[counts==1]]
+# Reverse the body boundary to get the order for the new strip.
+successor={b:a for a,b in rim}
+loop=[rim[0,0]]
+for _ in range(len(rim)-1):loop.append(successor[loop[-1]])
+assert successor[loop[-1]]==loop[0] and len(set(loop))==len(rim)
+loop=np.array(loop)
+phi=np.unwrap(angle[loop])
+assert phi[-1]>phi[0]
+phi=gaussian_filter1d(phi-np.arange(len(loop))*2*np.pi/len(loop),2,mode='wrap')+np.arange(len(loop))*2*np.pi/len(loop)
+phi%=2*np.pi
+offset=np.argmin(phi)
+phi,loop=np.roll(phi,-offset),np.roll(loop,-offset)
+assert np.all(np.diff(phi)>0)
+# A stair-step in the uncut grid sometimes puts three corners of a
+# quad on the rim. Pick the other diagonal before straightening the
+# cut, to avoid a paper-thin triangle along the binding.
+rimCorners=np.isin(body,loop)
+turn=rimCorners[:,0]&rimCorners[:,2]&(rimCorners[:,1]|rimCorners[:,3])
+body[turn]=np.roll(body[turn],1,axis=1)
+# Shape the shared rim on the neck surface, with a small transition
+# region below it to absorb the varying edge lengths of the old quads.
+region=(lo[:,1]>6.1)&(lo[:,1]<7.26)&(radius<1.52)
+points=np.stack([.7*np.sin(angle),.7*np.cos(angle),lo[:,1]],1)[region]
+tree=cKDTree(points)
+def section(a,y):
+ sample=np.stack([.7*np.sin(a),.7*np.cos(a),y],-1)
+ dist,ix=tree.query(sample,k=26)
+ weights=np.exp(-(dist/.054)**2)
+ return (radius[region][ix]*weights).sum(-1)/weights.sum(-1)
+r=section(phi,neckline(phi))
+lo[loop]=np.stack([np.sin(phi)*r,neckline(phi),.395+np.cos(phi)*r],1)
+
+# Start the four hood pieces on the curved opening. Interpolate through
+# the neck surface to the original head rings, with no overlapping shells.
+capRows=head[:-1].reshape(-1,columns,3)
+end=18
+fraction=(np.arange(end)+1)[:,None]/(end+1)
+topPhi,_=polar(capRows[end])
+alpha=angles+fraction*np.angle(np.exp(1j*(topPhi-angles)))
+# Offset the gore ends from the sleeve joins, easing into four even
+# quadrants over the jaw. The crown keeps the original cell spacing.
+alpha-=.135*np.sin(2*angles)*(1-fraction)**2
+Y=neckline(alpha)*(1-fraction)+levels[end]*fraction
+neckRadius=section(alpha,np.minimum(Y,7.18))
+old=[]
+for ring in capRows[:end+1]:
+ theta,rad=polar(ring)
+ old.append(np.interp(alpha,theta,rad,period=2*np.pi))
+row=np.clip((Y-levels[0])/(levels[1]-levels[0]),0,end-.001)
+ix=np.floor(row).astype(int)
+h,c=np.indices(ix.shape)
+shellRadius=(1-row+ix)*np.stack(old)[ix,h,c]+(row-ix)*np.stack(old)[ix+1,h,c]
+R=neckRadius+(shellRadius-neckRadius)*smoothstep((Y-7.045)/.21)
+R=gaussian_filter1d(R,.88,axis=1,mode='wrap')
+capRows[:end]=np.stack([R*np.sin(alpha),Y,.395+R*np.cos(alpha)],2)
+# Stitch rings of different densities without duplicating any edge.
+# The fourth index repeats the last vertex for triangular end cells.
+def sew(L,P,U,Q):
+ strip=[]
+ i=j=-1
+ while i+1<len(L) or j+1<len(U):
+  if j+1==len(U) or (i+1<len(L) and P[i+1]<Q[j+1]):
+   strip.append([L[i],L[i+1],U[j],U[j]])
+   i+=1
+  else:
+   strip.append([L[i],U[j+1],U[j],U[j]])
+   j+=1
+ return np.asarray(strip)
+strip=sew(loop,phi,rows[0]+len(v),alpha[0])
+g=np.vstack([body,strip,hood+len(v)])
+# Fair the join while keeping the seam on its cutting line.
+shell=np.vstack([lo,head])
+join=graph(g,len(shell))
+band=np.abs(distance)
+blend=smoothstep((.20-band)/.16)
+blend[loop]=0
+blend=np.r_[blend,np.zeros(len(head))]
+for _ in range(7):shell+=.48*blend[:,None]*(join@shell-shell)
+lo=shell[:len(v)]
+n=normals(shell,g)
+hi=lo
+def fabric_normals():
  # Average high-frequency nail detail over the fabric thickness
- w=normals(q,f)
+ w=n[:len(v)].copy()
  for _ in range(8):
   w+=.62*digits[:,None]*(M@w-w)
  return w/np.maximum(1e-7,np.linalg.norm(w,axis=1)[:,None])
-a=np.column_stack([lo,fabric_normals(lo),hi,n,np.ones(len(v))])
-norm=normals(head,hood)
+a=np.column_stack([lo,fabric_normals(),hi,n[:len(v)],np.ones(len(v))])
+norm=n[len(v):]
 b=np.column_stack([head,norm,head,norm,np.ones(len(head))])
-g=f[y[f].min(1)<7.035]
-g=np.vstack([g,hood+len(v)])
 faces=np.vstack([g[:,[0,1,2]],g[:,[0,2,3]]])
 ids,idx=np.unique(faces,return_inverse=True)
 data=np.vstack([a,b])[ids]
 # Multi-scale clearance in the outward hemisphere approximates occlusion.
-from scipy.spatial import cKDTree
 tree=cKDTree(data[:,:3])
 for radius,weight in [(.09,.35),(.30,.27),(.76,.22)]:
- distance=tree.query(data[:,:3]+radius*data[:,3:6],eps=.18,workers=4,distance_upper_bound=radius)[0]
- data[:,12]-=weight*np.maximum(0,1-distance/radius)
+ clearance=tree.query(data[:,:3]+radius*data[:,3:6],eps=.18,workers=4,distance_upper_bound=radius)[0]
+ data[:,12]-=weight*np.maximum(0,1-clearance/radius)
 # Keep the coarse cage's connectivity for the 24 shadow passes. Indices
 # still address the final, deformed cloth positions in the vertex buffer.
 coarse=f.reshape(-1,16,4)[:,::4,0]
-coarse=coarse[lo[coarse,1].max(1)<7.02]
-rings=rows[::3,::4]
+below=(distance[f].reshape(-1,16,4).max((1,2))<-.02)&(lo[f,1].reshape(-1,16,4).max((1,2))<6.20)
+coarse=coarse[below]
+yoke=body[~np.repeat(below,16)[distance[f].min(1)<-.02]]
+rings=rows[3::3,::4]
 adj=np.roll(rings,-1,axis=1)
 crown=np.full_like(rings[-1],pole)
 cap=np.vstack([np.stack([rings[:-1],adj[:-1],adj[1:],rings[1:]],2).reshape(-1,4),
                np.stack([rings[-1],adj[-1],crown,crown],1)])
-shadow=np.vstack([coarse,cap+len(v)])
+joinProxy=sew(rows[2]+len(v),alpha[2],rings[0]+len(v),alpha[3,::4])
+shadow=np.vstack([coarse,yoke,strip,hood[:columns*2]+len(v),joinProxy,cap+len(v)])
 shadow=np.vstack([shadow[:,[0,1,2]],shadow[:,[0,2,3]]])
 shadow_ids=np.searchsorted(ids,shadow)
 assert np.all(ids[shadow_ids]==shadow)
