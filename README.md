@@ -54,6 +54,16 @@ WebGPU 和 WebGL 2 共用一套实时物理着色模型。默认使用鸢尾蓝�
 - [Fabric Wholesale Direct · Shiny Milliskin Tricot](https://fabricwholesaledirect.com/products/shiny-spandex-milliskin-tricot-fabric)
 - [Sportek · Nylon LYCRA® Flash Cire Tricot](https://sportek.com/products/f-cr32l-sportek-nylon-lycra-flash-cire-tricot)
 
-## GitHub Pages
+## 静态部署
 
-发布分支为 `gh-pages`，使用根目录 `/`。构建产物采用相对路径，支持 `/fibra/` 子目录。维护时执行 `npm run build`，将 dist 中的文件和空的 .nojekyll 文件一起更新到发布分支根目录。
+两个平台共用 `npm run build` 生成的 `dist/`。Vite 的 `base: './'` 让脚本、样式和浏览器中的布料计算线程适配根路径及子目录。模型和面料贴图也使用相对路径。部署时保留目录结构，使用 HTTPS。
+
+### GitHub Pages
+
+运行 `npm ci` 和 `npm run build`。将 `dist/` 里的内容发布到 `gh-pages` 分支根目录，保留空的 `.nojekyll`。Pages 的发布来源为该分支的 `/`，网站地址为 https://longern.github.io/fibra/ 。
+
+### Cloudflare Workers 静态资源
+
+Workers Builds 使用 `main` 分支的仓库根目录，Worker 名称为 `fibra`。构建命令留空，部署命令使用 `npx wrangler deploy`。`wrangler.jsonc` 会调用同一个 `npm run build`，只上传 `dist/`。无需 Cloudflare Vite 插件或服务端脚本。若控制台已单独设置 `npm run build`，可以清空该项以免重复构建。
+
+本地安装项目依赖后，可用 `npx wrangler@4 deploy --dry-run` 检查构建和资源清单，或用 `npx wrangler@4 dev --local` 在根路径预览。两条命令都不会发布到线上。
