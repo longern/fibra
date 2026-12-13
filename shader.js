@@ -103,12 +103,17 @@ vec4 illuminate(vec3 p,vec3 n,vec3 v,vec3 warp,vec3 albedo,vec3 f0,float ax,floa
   // Oil/air IOR ~1.45. Pigment affects the body, not the white reflection.
   // Split the reflected energy between a smooth film and broader rubber.
   float smoothness=polish*polish;
-  float spread=.016+.21*(1.0-polish)*(1.0-polish);
+  float spread=.007+.28*(1.0-polish)*(1.0-polish);
   spread=length(vec2(spread,.63*normalSpread));
-  float film=coatReflection(p,reflected,spread,visible/max(weights,vec4(.0001)),power,ao);
+  vec3 film=coatReflection(p,reflected,spread,visible/max(weights,vec4(.0001)),power,ao);
+  vec4 hit=nearbySurface(p,n,reflected,spread);
+  if(hit.w>.001){
+   vec3 bounce=secondBounce(hit.xyz,reflected,albedo,room);
+   film=mix(film,bounce,.94*hit.w);
+  }
   float fresnel=f0.x+(1.0-f0.x)*pow(clamp(1.0-nv,0.0,1.0),5.0);
   float share=.18+.77*smoothness;
-  radiance=diffuse*(1.0-fresnel)+mix(specular,vec3(fresnel*film),share);
+  radiance=diffuse*(1.0-fresnel)+mix(specular,fresnel*film,share);
  }
  if(aperture>0.0){
   // Matte skin-toned mannequin under the knit. Light is attenuated
@@ -432,6 +437,12 @@ out vec4 frag;
 uniform highp sampler2DArrayShadow depths;
 uniform sampler2D floorMap;
 uniform highp usampler2D poreMap;
+uniform highp samplerCube reflection;
+uniform highp sampler3D proximity;
+float rangeSample(vec3 uv){return textureLod(proximity,uv,0.0).r;}
+vec3 studioSample(vec3 direction,float lod){
+ return textureLod(reflection,direction,lod).rgb;
+}
 vec4 poreSample(int i){
  return vec4(texelFetch(poreMap,ivec2(i%${textureWidth},i/${textureWidth}),0));
 }
@@ -466,6 +477,12 @@ struct Lamp {vp:mat4x4f,origin:vec4f,axis:vec4f}
 @group(0) @binding(4) var floorMap:texture_2d<f32>;
 @group(0) @binding(5) var linearSampler:sampler;
 @group(0) @binding(6) var poreMap:texture_2d<u32>;
+@group(0) @binding(7) var reflection:texture_cube<f32>;
+@group(0) @binding(8) var proximity:texture_3d<f32>;
+fn rangeSample(uv:vec3f)->f32{return textureSampleLevel(proximity,linearSampler,uv,0.0).r;}
+fn studioSample(direction:vec3f,lod:f32)->vec3f{
+ return textureSampleLevel(reflection,linearSampler,direction,lod).rgb;
+}
 fn poreSample(i:i32)->vec4f{
  return vec4f(textureLoad(poreMap,vec2i(i%${textureWidth},i/${textureWidth}),0));
 }

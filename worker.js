@@ -2,6 +2,7 @@ import {steps as iterations} from './iterations.js'
 import {groundLight} from './ground.js'
 import {createSolver} from './elastic.js'
 import {createCompute} from './gpu-cloth.js'
+import {garmentDistance} from './proximity.js'
 
 let solver,proxy,mode,compute,pending,current,running=false
 // Keep the last pair for A/B comparisons. Jobs share mutable GPU buffers,
@@ -53,6 +54,7 @@ async function pump(){
    const result=await solve(job,active)
    if(result&&active()){
     result.ground=groundLight(result.buffer,proxy)
+    if(job.type===4)result.distance=garmentDistance(result.buffer)
     show(job.key,result)
    }
   }

@@ -3,10 +3,12 @@ import {makeLights,shadowSize,layers,floorY,powers,floorSize} from './studio.js'
 import {PerspectiveCamera} from 'three'
 import {cutSleeves,stitchCoordinates} from './sleeve.js'
 import {poreGrid} from './pores.js'
+import {faceSize,mipLevels,probeLevels} from './probe.js'
+import {dimensions} from './proximity.js'
 const camera=new PerspectiveCamera(24,1,.1,80)
 let canvas=document.querySelector('canvas')
 const size=()=>[canvas.width,canvas.height]
-function data(file,proxy,pores){
+function data(file,proxy,pores,studio){
  const [a,i,b,j]=new Uint32Array(file,0,4)
  const v=new Float32Array((a+4)*13),idx=new Uint32Array(i+6)
  v.set(new Float32Array(file,16,a*13))
@@ -17,9 +19,9 @@ function data(file,proxy,pores){
  }
  idx.set([a,a+1,a+2,a+1,a+2,a+3],i)
  const sleeves=cutSleeves(v.subarray(0,a*13),idx,j)
- return [v,idx,idx.length,b,j,new Uint32Array(proxy),sleeves,poreGrid(pores)]
+ return [v,idx,idx.length,b,j,new Uint32Array(proxy),sleeves,poreGrid(pores),studio]
 }
-async function gpu([vertices,indices,count,,,proxy,stitches,pores],lost){
+async function gpu([vertices,indices,count,,,proxy,stitches,pores,studio],lost){
  const adapter=await navigator.gpu?.requestAdapter()
  if(!adapter)throw Error('WebGPU unavailable')
  const device=await adapter.requestDevice()
@@ -62,14 +64,27 @@ async function gpu([vertices,indices,count,,,proxy,stitches,pores],lost){
  const poreMap=device.createTexture({format:'rgba16uint',size:[pores.width,pores.height],
   usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST})
  device.queue.writeTexture({texture:poreMap},pores.pixels,{bytesPerRow:8*pores.width},[pores.width,pores.height])
- const linear=device.createSampler({minFilter:'linear',magFilter:'linear'})
+ const reflection=device.createTexture({format:'rgba8unorm',size:[faceSize,faceSize,6],
+  mipLevelCount:mipLevels,usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST})
+ for(const {mip,side,texels} of probeLevels(studio)){
+  device.queue.writeTexture({texture:reflection,mipLevel:mip},texels,
+   {bytesPerRow:4*side,rowsPerImage:side},[side,side,6])
+ }
+ const linear=device.createSampler({minFilter:'linear',magFilter:'linear',mipmapFilter:'linear'})
+ const proximity=device.createTexture({format:'r8unorm',dimension:'3d',size:dimensions,
+  usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST})
+ const uploadDistance=distance=>device.queue.writeTexture({texture:proximity},distance,
+  {bytesPerRow:dimensions[0],rowsPerImage:dimensions[1]},dimensions)
+ uploadDistance(emptyDistance())
  const shadowGroup=device.createBindGroup({layout:shadowPipeline.getBindGroupLayout(0),entries:[lightEntry]})
  const sceneGroup=device.createBindGroup({layout:scene.getBindGroupLayout(0),entries:[
   {binding:0,resource:{buffer:ub}},lightEntry,{binding:2,resource:shadows.createView()},{binding:3,resource:sampler},
-  {binding:4,resource:floorMap.createView()},{binding:5,resource:linear},{binding:6,resource:poreMap.createView()}
+  {binding:4,resource:floorMap.createView()},{binding:5,resource:linear},{binding:6,resource:poreMap.createView()},
+  {binding:7,resource:reflection.createView({dimension:'cube'})},{binding:8,resource:proximity.createView()}
  ]})
  let depth,color,dirty=true
- return (values,update,ground)=>{
+ return (values,update,ground,distance)=>{
+  if(distance)uploadDistance(distance)
   if(update){
    device.queue.writeBuffer(vb,0,update)
    device.queue.writeTexture({texture:floorMap},ground,{bytesPerRow:4*floorSize},[floorSize,floorSize*2])
@@ -105,7 +120,9 @@ async function gpu([vertices,indices,count,,,proxy,stitches,pores],lost){
   device.queue.submit([cmd.finish()])
  }
 }
-function webgl([vertices,indices,count,,,proxy,stitches,pores]){
+// The user can switch to latex before its first simulation completes.
+function emptyDistance(){return new Uint8Array(dimensions.reduce((a,b)=>a*b)).fill(255)}
+function webgl([vertices,indices,count,,,proxy,stitches,pores,studio]){
  const gl=canvas.getContext('webgl2',{antialias:true,preserveDrawingBuffer:true})
  function compile(vs,fs){
   const program=gl.createProgram()
@@ -158,10 +175,37 @@ function webgl([vertices,indices,count,,,proxy,stitches,pores]){
  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST)
  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST)
  gl.uniform1i(gl.getUniformLocation(program,'poreMap'),2)
+ gl.activeTexture(gl.TEXTURE3)
+ const cube=gl.TEXTURE_CUBE_MAP
+ gl.bindTexture(cube,gl.createTexture())
+ gl.texStorage2D(cube,mipLevels,gl.RGBA8,faceSize,faceSize)
+ for(const {mip,side,texels} of probeLevels(studio)){
+  for(let f=0;f<6;f++){
+   gl.texSubImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X+f,mip,0,0,side,side,
+    gl.RGBA,gl.UNSIGNED_BYTE,texels,4*side*side*f)
+  }
+ }
+ gl.texParameteri(cube,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR)
+ gl.texParameteri(cube,gl.TEXTURE_MAG_FILTER,gl.LINEAR)
+ gl.uniform1i(gl.getUniformLocation(program,'reflection'),3)
+ gl.activeTexture(gl.TEXTURE4)
+ const volume=gl.TEXTURE_3D
+ gl.bindTexture(volume,gl.createTexture())
+ gl.texImage3D(volume,0,gl.R8,...dimensions,0,gl.RED,gl.UNSIGNED_BYTE,emptyDistance())
+ gl.texParameteri(volume,gl.TEXTURE_MIN_FILTER,gl.LINEAR)
+ gl.texParameteri(volume,gl.TEXTURE_MAG_FILTER,gl.LINEAR)
+ for(const axis of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T,gl.TEXTURE_WRAP_R])
+  gl.texParameteri(volume,axis,gl.CLAMP_TO_EDGE)
+ gl.uniform1i(gl.getUniformLocation(program,'proximity'),4)
  gl.activeTexture(gl.TEXTURE1)
  const [m,...loc]=['m','eye','color','params','power'].map(k=>gl.getUniformLocation(program,k))
  let dirty=true
- return (values,update,ground)=>{
+ return (values,update,ground,distance)=>{
+  if(distance){
+   gl.activeTexture(gl.TEXTURE4)
+   gl.texSubImage3D(volume,0,0,0,0,...dimensions,gl.RED,gl.UNSIGNED_BYTE,distance)
+   gl.activeTexture(gl.TEXTURE1)
+  }
   if(update){
    gl.bufferSubData(gl.ARRAY_BUFFER,0,update)
    gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,floorSize,2*floorSize,gl.RGBA,gl.UNSIGNED_BYTE,ground)
@@ -188,12 +232,12 @@ function webgl([vertices,indices,count,,,proxy,stitches,pores]){
  }
 }
 export async function setup(){
- const mesh=data(...await Promise.all(['form','caster','pores'].map(async name=>{
+ const mesh=data(...await Promise.all(['form','caster','pores','studio'].map(async name=>{
   const response=await fetch('./'+name+'.bin?v=9')
   if(!response.ok)throw Error('Mesh unavailable: '+name)
   return response.arrayBuffer()
  })))
- let draw,last,id=0,settings,ground
+ let draw,last,id=0,settings,ground,distance
  const loading=document.querySelector("#loading")
  if(loading)canvas.style.visibility="hidden"
  const worker=new Worker(new URL('./worker.js',import.meta.url),{type:'module'})
@@ -208,7 +252,8 @@ export async function setup(){
   if(data.id!==id)return
   mesh[0].set(data.buffer)
   ground=data.ground
-  draw(last,data.buffer,ground)
+  distance=data.distance
+  draw(last,data.buffer,ground,distance)
   canvas.style.visibility="visible"
   if(loading)loading.hidden=true
   status.dataset.backend={gpu:'GPU',cpu:'CPU',software:'软件模拟'}[data.backend]
@@ -221,7 +266,7 @@ export async function setup(){
   await new Promise(resolve=>setTimeout(resolve,700))
   const next=canvas.cloneNode();canvas.replaceWith(next);canvas=next;
   try{draw=webgl(mesh)}catch{document.querySelector('#loading').hidden=false;document.querySelector('#loading').textContent='图形设备已断开，请刷新页面';return}
-  document.querySelector('#engine').textContent='WebGL 2';if(ground)draw(last,mesh[0],ground)
+  document.querySelector('#engine').textContent='WebGL 2';if(ground)draw(last,mesh[0],ground,distance)
  }
  try{draw=await gpu(mesh,recover)}catch(e){console.warn(e);draw=webgl(mesh);document.querySelector('#engine').textContent='WebGL 2'}
  return ({angle,tilt,zoom,color,type,gloss,tension,height,cx,cz,gaps,baseZoom=zoom,panX=0,panY=0,studio=0,moving=false,compact=false})=>{
