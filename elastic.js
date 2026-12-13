@@ -93,7 +93,7 @@ export function createSolver(vertices,indices,bodyCount,limit,sleeves=cutSleeves
   spring(a,c,.32);spring(b,d,.32)
  }
  const initial=pos.slice()
- const settle=createShell(indices,limit,initial,normal,bodyCount,sleeves,collar)
+ const shell=createShell(indices,limit,initial,normal,bodyCount,sleeves,collar)
  const thread=sewnEdge(sleeves.seam,indices,limit,initial,degree)
  const fourchettes=sewnEdge(sleeves.glove.seam,indices,limit,initial,degree,sleeves.glove)
  let setting,shrink=0,fabric=0,prestrain=0
@@ -225,14 +225,15 @@ export function createSolver(vertices,indices,bodyCount,limit,sleeves=cutSleeves
    if(!changed)break
   }
  }
- function* finish(material=textiles[fabric]){
-  yield* panel.solve(prestrain,fabric)
+ function fit(){
   const surface=pos.slice()
   const out=vertices.slice(),n=floats(count*3)
   // The same cut now runs from the chest around the pelvic turn.
   panel.apply(surface,out,bodyCount)
   joinInseams(surface)
-  yield* settle(surface,shrink,material)
+  return {surface,out,n}
+ }
+ function finalize({surface,out,n}){
   preserveOrientation(surface)
   for(let t=0;t<limit;t+=3){
    const a=3*indices[t],b=3*indices[t+1],c=3*indices[t+2]
@@ -263,11 +264,32 @@ export function createSolver(vertices,indices,bodyCount,limit,sleeves=cutSleeves
   }
   return out
  }
+ function* finish(material=textiles[fabric]){
+  yield* panel.solve(prestrain,fabric)
+  const fitted=fit()
+  yield* shell.settle(fitted.surface,shrink,material)
+  return finalize(fitted)
+ }
+ // The GPU and CPU share the cutting pattern, rest lengths, stiffness
+ // assembly, local inseam transfer and final orientation safeguard.
+ const network={edges,total,length,weight,takeup,initial,normal,degree,mobility,collar,
+  bodyCount,operatorSize:shell.operatorSize,threads:[thread.links,fourchettes.links]}
+ async function accelerate(gpu,tension,type,active){
+  advance(tension,type,0,true)
+  const material=textiles[type]
+  const sheet=panel.prepare(tension,type)
+  if(!await gpu.fit(pos,sheet,shrink,material,active))return
+  panel.transfer()
+  const fitted=fit()
+  const operator=shell.assemble(fitted.surface,shrink,material)
+  if(!await gpu.relax(fitted.surface,operator,active))return
+  return finalize(fitted)
+ }
  function result(material){
   const job=finish(material)
   let r
   do r=job.next();while(!r.done)
   return r.value
  }
- return {advance,finish,result,height,total}
+ return {advance,finish,result,height,total,network,accelerate}
 }

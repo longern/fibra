@@ -190,7 +190,8 @@ export async function setup(){
  // Only the solver needs the full cutting charts after the stitch pass.
  const sleeves=mesh[6],{arm,cut,seam,glove}=sleeves
  mesh[6]=stitchCoordinates(sleeves)
- worker.postMessage({proxy:mesh[5],mesh:[mesh[0].subarray(0,-52),mesh[1].subarray(0,-6),mesh[3],mesh[4],sleeves]},
+ const mode=new URLSearchParams(location.search).get('solver')
+ worker.postMessage({mode,proxy:mesh[5],mesh:[mesh[0].subarray(0,-52),mesh[1].subarray(0,-6),mesh[3],mesh[4],sleeves]},
   [arm,cut,seam,glove.digit,glove.uv,glove.seam].map(a=>a.buffer))
  worker.onmessage=({data})=>{
   if(data.id!==id)return
@@ -199,6 +200,8 @@ export async function setup(){
   draw(last,data.buffer,ground)
   canvas.style.visibility="visible"
   if(loading)loading.hidden=true
+  status.dataset.backend={gpu:'GPU',cpu:'CPU',software:'软件模拟'}[data.backend]
+  status.title={gpu:'WebGPU 计算着色器',cpu:'CPU 工作线程',software:'WebGPU 软件适配器'}[data.backend]
   status.textContent='已完成'
  }
  worker.onerror=()=>{status.textContent='计算失败';if(loading)loading.textContent='布料计算失败，请刷新页面'}
@@ -213,6 +216,8 @@ export async function setup(){
  return ({angle,tilt,zoom,color,type,gloss,tension,height,cx,cz,gaps,baseZoom=zoom,panX=0,panY=0,studio=0,moving=false,compact=false})=>{
   if(settings!==type+'_'+tension){
    settings=type+'_'+tension
+   delete status.dataset.backend
+   status.removeAttribute('title')
    status.textContent='计算中…'
    worker.postMessage({tension,type,id:++id})
   }

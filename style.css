@@ -59,6 +59,7 @@ canvas{position:relative;z-index:1}
 @media(max-height:700px){nav{bottom:10px}.float button{height:31px}}
 .sim{margin-top:20px;display:flex;align-items:center;gap:8px;font-size:13px}
 #status{font-size:12px;color:#747d87}
+#status[data-backend]::before{content:attr(data-backend) " · "}
 #gap{color:var(--blue);margin-left:auto}
 #scale{position:absolute;z-index:2;bottom:100px;left:20px;background:#fffd;font-size:12px;border-radius:8px;padding:10px}
 #scale b{display:inline-block;background:linear-gradient(to right,#122957,#0cd4d6,#ffbd26);width:88px;height:9px;border-radius:6px}

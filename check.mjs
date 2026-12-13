@@ -1,5 +1,6 @@
 import {readFileSync} from 'node:fs'
 import assert from 'node:assert/strict'
+import {steps} from './iterations.js'
 import {createSolver} from './elastic.js'
 import {textiles} from './shell.js'
 import {cutSleeves} from './sleeve.js'
@@ -94,14 +95,14 @@ function checkLimbs(mesh,offset){
 checkLimbs(vertices,0)
 checkHips(vertices,0)
 checkCrossings(vertices,indices,bodyIndices,0)
-function checkSurface(fitted){
+function checkSurface(fitted,height){
  for(let p=0;p<fitted.length;p+=13){
   let gap=0
   for(let k=0;k<3;k++)gap+=(fitted[p+6+k]-vertices[p+k])*vertices[p+9+k]
   assert(gap>=-.00001,'cloth penetrated a local contact plane')
   assert(fitted[p+7]>=floorY-.00001,'cloth penetrated the floor')
   assert(Math.abs(Math.hypot(fitted[p+9],fitted[p+10],fitted[p+11])-1)<.00001,'invalid cloth normal')
-  assert(Math.abs(solver.height[p/13]-Math.max(0,gap))<.000001,'incorrect contact height')
+  if(height)assert(Math.abs(height[p/13]-Math.max(0,gap))<.000001,'incorrect contact height')
  }
  checkLimbs(fitted,6)
  checkHips(fitted,6)
@@ -206,13 +207,16 @@ let reference
 const settings=process.argv.includes('--limits')
  ?textiles.flatMap((_,type)=>[[type,0],[type,1]])
  :[[0,0],[0,1],[0,.72],[1,.6],[2,.47],[3,.54],[0,0]]
-for(const [type,t] of settings){
- solver.advance(t,type,120)
+function referenceFit(type,t){
+ solver.advance(t,type,steps.body)
  const fitted=solver.result()
  if(type===0&&t===0){
   if(reference)assert(Buffer.from(reference.buffer).equals(Buffer.from(fitted.buffer)))
   reference=fitted
  }
+ return fitted
+}
+function verify(fitted,type,t,height){
  assert(fitted.every(Number.isFinite))
  let chest=0,navel=0,hood=0
  for(let i=0;i<bodyCount;i++){
@@ -222,10 +226,45 @@ for(const [type,t] of settings){
   if(y>4.55&&y<5.8)chest=Math.max(chest,gap)
   if(y>1.8&&y<3.3)navel=Math.max(navel,gap)
  }
- for(let i=bodyCount;i<vertexCount;i++)hood=Math.max(hood,solver.height[i]*100)
+ for(let i=bodyCount;i<vertexCount;i++){
+  const p=i*13
+  let d=0
+  for(let k=0;k<3;k++)d+=(fitted[p+6+k]-vertices[p+k])*vertices[p+9+k]
+  hood=Math.max(hood,d*100)
+ }
  assert(hood>0 && hood<20,'hood must respond without unstable spikes')
- console.log({type,t,...checkSurface(fitted),hoodMm:hood.toFixed(2),chestMm:chest.toFixed(2),navelMm:navel.toFixed(2),fingerGapMm:checkGloves(fitted)})
+ console.log({type,t,...checkSurface(fitted,height),hoodMm:hood.toFixed(2),chestMm:chest.toFixed(2),navelMm:navel.toFixed(2),fingerGapMm:checkGloves(fitted)})
  assert(chest>5 && chest<16,'front panel must span the sternum')
  assert(navel>1,'front panel must span the navel')
- if(type===0&&t===.72)checkBending(fitted)
+}
+
+if(process.argv.includes('--gpu-fallback')){
+ const {openCompute,compare}=await import('./check-compute.mjs')
+ const browser=await openCompute({failRead:true})
+ try{
+  const result=await browser.run(0,.72)
+  compare(referenceFit(0,.72),result)
+  verify(result.buffer,0,.72)
+ }finally{await browser.close()}
+}else if(process.argv.includes('--gpu')){
+ const {openCompute,compare}=await import('./check-compute.mjs')
+ const browser=await openCompute()
+ try{
+  const cases=process.argv.includes('--limits')?settings:settings.slice(2,6)
+  for(const [type,t] of cases){
+   const result=await browser.run(type,t)
+   compare(referenceFit(type,t),result)
+   verify(result.buffer,type,t)
+   if(type===0&&t===.72){
+    const cached=await browser.run(type,t,true)
+    assert.deepEqual(cached.buffer,result.buffer,'cancellation changed the cached shape')
+   }
+  }
+ }finally{await browser.close()}
+}else{
+ for(const [type,t] of settings){
+  const fitted=referenceFit(type,t)
+  verify(fitted,type,t,solver.height)
+  if(type===0&&t===.72)checkBending(fitted)
+ }
 }

@@ -1,32 +1,77 @@
+import {steps as iterations} from './iterations.js'
 import {groundLight} from './ground.js'
 import {createSolver} from './elastic.js'
-let solver,timer,proxy
-// Keep the last pair for A/B comparisons. Structured cloning lets
-// subsequent solves reuse the working arrays without touching a result.
+import {createCompute} from './gpu-cloth.js'
+
+let solver,proxy,mode,compute,pending,current,running=false
+// Keep the last pair for A/B comparisons. Jobs share mutable GPU buffers,
+// so wait for the previous batch to retire before starting a new solve.
 const recent=new Map()
-onmessage=({data})=>{
- clearTimeout(timer)
- if(data.mesh){recent.clear();proxy=data.proxy;solver=createSolver(...data.mesh);return}
- const {tension,type,id}=data
- const key=type+'_'+tension
- function show(result){
-  recent.delete(key)
-  recent.set(key,result)
-  if(recent.size>2)recent.delete(recent.keys().next().value)
-  postMessage({id,...result})
- }
- if(recent.has(key))return show(recent.get(key))
- let left=120,job
- function step(){
-  if(left){
-   solver.advance(tension,type,6,left===120)
-   left-=6
-   if(!left)job=solver.finish()
-  }else{
-   const {done,value}=job.next()
-   if(done)return show({buffer:value,ground:groundLight(value,proxy)})
+const pause=()=>new Promise(resolve=>setTimeout(resolve,0))
+
+async function solve({type,tension},active){
+ if(compute!==null){
+  try{
+   if(!compute)compute=await createCompute(solver.network,mode)
+   if(!active())return
+   if(compute){
+    const buffer=await solver.accelerate(compute,tension,type,active)
+    if(buffer)return {buffer,backend:compute.backend}
+    return
+   }
+  }catch(error){
+   console.warn('WebGPU cloth failed, restarting on CPU',error.message)
+   compute?.dispose()
+   compute=null
   }
-  timer=setTimeout(step,0)
  }
- step()
+ for(let step=0;step<iterations.body;step+=6){
+  if(!active())return
+  solver.advance(tension,type,Math.min(6,iterations.body-step),step===0)
+  await pause()
+ }
+ const job=solver.finish()
+ while(active()){
+  const result=job.next()
+  if(result.done)return {buffer:result.value,backend:'cpu'}
+  await pause()
+ }
+}
+function show(key,result){
+ recent.delete(key)
+ recent.set(key,result)
+ if(recent.size>2)recent.delete(recent.keys().next().value)
+ postMessage({id:current.id,...result})
+}
+async function pump(){
+ running=true
+ try{
+  while(pending){
+   const job=pending
+   pending=null
+   const active=()=>job===current
+   const result=await solve(job,active)
+   if(result&&active()){
+    result.ground=groundLight(result.buffer,proxy)
+    show(job.key,result)
+   }
+  }
+ }finally{running=false}
+}
+onmessage=({data})=>{
+ if(data.mesh){
+  proxy=data.proxy
+  mode=data.mode
+  solver=createSolver(...data.mesh)
+  return
+ }
+ data.key=data.type+'_'+data.tension
+ current=data
+ if(recent.has(data.key)){
+  pending=null
+  show(data.key,recent.get(data.key))
+  return
+ }
+ pending=data
+ if(!running)pump().catch(error=>{setTimeout(()=>{throw error})})
 }

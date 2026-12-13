@@ -1,3 +1,4 @@
+import {steps as iterations} from './iterations.js'
 import {hipY,hipZ} from './pattern.js'
 import {floorY} from './studio.js'
 
@@ -96,7 +97,7 @@ export function createShell(idx,limit,initial,normal,bodyCount,sleeves,collar){
  const {ds,dt}=grain(initial,idx,limit,bodyCount,sleeves)
  const K=new Float64Array(col.length),C=new Float64Array(col.length)
  const area=new Float64Array(n),anchor=area.slice(),step=area.slice(),warm=area.slice(),bound=area.slice()
- const x=new Float64Array(3*n),prev=x.slice(),work=x.slice(),curl=x.slice()
+ let x,prev,work,curl
  const strength=new Float32Array(n)
  for(let i=0;i<n;i++){
   const a=3*i
@@ -148,6 +149,7 @@ export function createShell(idx,limit,initial,normal,bodyCount,sleeves,collar){
    for(let e=row[i];e<row[i+1];e++)den+=Math.abs(C[e])*bound[col[e]]
    step[i]=.94/Math.max(1e-10,den)
   }
+  return {row,col,K,C,area,anchor,step,warm}
  }
  function sweep(surface,start,end,bending){
   for(let age=start;age<end;age++){
@@ -194,9 +196,10 @@ export function createShell(idx,limit,initial,normal,bodyCount,sleeves,collar){
  // Yield between batches so the worker can retire superseded requests.
  function* settle(surface,shrink,material){
   assemble(surface,shrink,material)
+  if(!x){x=new Float64Array(3*n);prev=x.slice();work=x.slice();curl=x.slice()}
   x.set(surface);prev.set(surface)
   for(const bending of [false,true]){
-   const steps=bending?28:76
+   const steps=bending?iterations.bend:iterations.membrane
    for(let start=0;start<steps;start+=8){
     sweep(surface,start,Math.min(steps,start+8),bending)
     yield
@@ -204,5 +207,5 @@ export function createShell(idx,limit,initial,normal,bodyCount,sleeves,collar){
   }
   surface.set(x)
  }
- return settle
+ return {settle,assemble,operatorSize:col.length}
 }

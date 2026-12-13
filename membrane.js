@@ -1,3 +1,4 @@
+import {steps as iterations} from './iterations.js'
 import {widths,cuttingWidth,hipY,hipZ} from './pattern.js'
 
 // A single mesh from the back through the gusset and up to the chest.
@@ -80,9 +81,7 @@ export function fittedPanels(vertices,indices,limit){
  }
  const initial=P.slice(),edges=new Float32Array(links),K=new Float32Array(links.length/5),rest=K.slice()
  let previous=''
- function* solve(tension,type){
-  const key=tension+':'+type
-  if(key===previous)return
+ function prepare(tension,type){
   const weft=[1.16,.95,1.03,.83][type],warp=[.94,1.06,.76,.92][type]
   const cutX=.958-.19*tension,cutY=.966-.07*tension
   for(let e=0,t=0;e<edges.length;e+=5,t++){
@@ -91,12 +90,17 @@ export function fittedPanels(vertices,indices,limit){
    K[t]=edges[e+4]===3?.24:edges[e+4]===1?weft*ratio:warp/ratio
   }
   P.set(initial);V.fill(0)
-  for(let i=0;i<12;i++){
-   integrate(40)
+  return {P,K,rest,edges,cols,dt,obstacle,scale,centre,width,min}
+ }
+ function* solve(tension,type){
+  const key=tension+':'+type
+  if(key===previous)return
+  prepare(tension,type)
+  for(let i=0;i<iterations.panel;i+=40){
+   integrate(Math.min(40,iterations.panel-i))
    yield
   }
-  transfer()
-  previous=key
+  transfer(key)
  }
  function integrate(steps){
   // Damped explicit integration. Fixed perimeter, free interior nodes.
@@ -143,7 +147,8 @@ export function fittedPanels(vertices,indices,limit){
  }
  // Transfer only completed panels. Abandoned batches leave the last
  // finished sheet intact, including its cache key.
- function transfer(){
+ function transfer(key){
+  previous=key
   cloth.fill(0)
   const radius=new Float32Array(N)
   for(let i=0;i<N;i++)radius[i]=depth(P[i*3+1],P[i*3+2])
@@ -189,5 +194,5 @@ export function fittedPanels(vertices,indices,limit){
    out[p+12]+=mix*ramp((target-r)/.026)*(1-out[p+12])
   }
  }
- return {solve,apply}
+ return {solve,apply,prepare,transfer}
 }
