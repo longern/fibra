@@ -80,7 +80,7 @@ float roundedCut(float d){
 float stitch(float d,float t){
  return .32*bell(d/.012)+.25*bell((abs(d)-.032)/.008)*smoothstep(-.75,.0,sin(t*166.0));
 }
-vec3 shade(vec3 p,vec3 patternPos,vec3 normal,float edge,vec3 eye,vec3 color,vec4 params,vec2 pixel,float gap,vec4 power,vec3 footprint){
+vec3 shade(vec3 p,vec3 patternPos,vec3 normal,float edge,vec3 eye,vec3 color,vec4 params,vec2 pixel,float gap,vec4 power,vec3 footprint,vec3 sleeveCut,vec3 seamTangent){
  vec3 v=normalize(eye-p);
  vec3 n=normalize(normal);
  float x=abs(p.x);
@@ -131,7 +131,20 @@ ${seamWidths}
   n=normalize(n-.14*resolved*relief*across);
   float zip=rear*smoothstep(1.75,2.05,y)*(1.0-smoothstep(7.82,7.96,y));
   seam+=zip*(stitch(x-.051,y)+.20*bell(x/.041)*(.7+.3*cos(y*157.0)));
-  seam+=stitch(y-1.35+.18*(x-2.9),z+x)*smoothstep(2.3,2.65,x);
+  // The same material line drives the embedded thread in the solver.
+  // Keep the flat seam narrow as it runs onto the thumb.
+  float threadWidth=mix(.007,.011,smoothstep(1.26,1.85,patternPos.y));
+  float threadDelta=sleeveCut.x/threadWidth;
+  float needle=smoothstep(-.52,.42,cos(213.0*sleeveCut.y));
+  float fineSeam=1.0-smoothstep(.011,.049,length(footprint));
+  float flank=(abs(threadDelta)-1.72)/.57;
+  seam+=sleeveCut.z*(.31*bell(threadDelta)+(.072+.18*needle*fineSeam)*bell(flank));
+  // Resolve a shallow valley between the stitch rows in the deformed
+  // fabric tangent plane. Fade the relief below pixel resolution.
+  vec3 gradient=cross(seamTangent,n);
+  vec3 transverse=gradient/max(.000000001,length(gradient));
+  float groove=threadDelta*bell(threadDelta)-.43*sign(threadDelta)*flank*bell(flank);
+  n=normalize(n-.17*sleeveCut.z*fineSeam*groove*transverse);
   seam+=stitch(y+5.74,z+x);
   float toeZ=z-mix(.56,-.33,step(0.0,p.x));
   float toeX=x-mix(2.33,1.34,step(0.0,p.x));
@@ -218,12 +231,13 @@ layout(location=1) in vec3 na;
 layout(location=2) in vec3 b;
 layout(location=3) in vec3 nb;
 layout(location=4) in float e;
-out vec3 p,n,rest;
+layout(location=5) in vec3 thread;
+out vec3 p,n,rest,cut;
 out float edge,gap;
-void main(){p=b;rest=a;n=nb;edge=e;gap=max(0.0,dot(b-a,na));gl_Position=m*vec4(p,1.);}
+void main(){p=b;rest=a;n=nb;cut=thread;edge=e;gap=max(0.0,dot(b-a,na));gl_Position=m*vec4(p,1.);}
 `
 export const fragment=glHeader+`
-in vec3 p,n,rest;
+in vec3 p,n,rest,cut;
 in float edge,gap;
 out vec4 frag;
 uniform highp sampler2DArrayShadow depths;
@@ -240,11 +254,12 @@ float shadow(vec3 p,vec3 n,float nl,int i){
 `+surface+`
 void main(){
  vec3 footprint=fwidth(p);
+ vec3 seamTangent=dFdx(cut.x)*dFdy(p)-dFdy(cut.x)*dFdx(p);
  if(edge<0.0){
   if(eye.y<${floorY})discard;
   frag=floorShadow(p,power);return;
  }
- frag=vec4(shade(p,rest,n,edge,eye.xyz,color.xyz,params,gl_FragCoord.xy,gap,power,footprint),1.);}
+ frag=vec4(shade(p,rest,n,edge,eye.xyz,color.xyz,params,gl_FragCoord.xy,gap,power,footprint,cut,seamTangent),1.);}
 `
 export const wgsl=`
 struct Uniforms {m:mat4x4f,eye:vec4f,color:vec4f,params:vec4f,power:vec4f}
@@ -268,17 +283,18 @@ fn clip(p:vec4f)->vec4f{return vec4f(p.xy,(p.z+p.w)*.5,p.w);}
 @vertex fn caster(@location(2) b:vec3f,@builtin(instance_index) i:u32)->@builtin(position) vec4f{
  return clip(lamps[i].vp*vec4f(b,1.));
 }
-struct Output {@builtin(position) coord:vec4f,@location(0) p:vec3f,@location(1) n:vec3f,@location(2) edge:f32,@location(3) gap:f32,@location(4) rest:vec3f}
-@vertex fn vs(@location(0) a:vec3f,@location(1) na:vec3f,@location(2) b:vec3f,@location(3) nb:vec3f,@location(4) e:f32)->Output{
- return Output(clip(ubo.m*vec4f(b,1.)),b,nb,e,max(0.0,dot(b-a,na)),a);
+struct Output {@builtin(position) coord:vec4f,@location(0) p:vec3f,@location(1) n:vec3f,@location(2) edge:f32,@location(3) gap:f32,@location(4) rest:vec3f,@location(5) cut:vec3f}
+@vertex fn vs(@location(0) a:vec3f,@location(1) na:vec3f,@location(2) b:vec3f,@location(3) nb:vec3f,@location(4) e:f32,@location(5) thread:vec3f)->Output{
+ return Output(clip(ubo.m*vec4f(b,1.)),b,nb,e,max(0.0,dot(b-a,na)),a,thread);
 }
 `+surface.replace(/(float|vec3|vec4) (\w+)\(([^)]*)\)\{/g,(_,type,name,args)=>'fn '+name+'('+args.split(',').map(a=>a.split(' ').reverse().join(':')).join(',')+')->'+type+'{')
 .replace(/(int|float|vec3|vec4) (\w+)=/g,'var $2:$1=').replaceAll(':int=',':i32=').replaceAll('atan(', 'atan2(').replaceAll('float','f32').replaceAll('inversesqrt','inverseSqrt').replace(/vec([234])/g,'vec$1f')+`
 @fragment fn fs(i:Output)->@location(0) vec4f{
  let footprint=fwidth(i.p);
+ let seamTangent=dpdy(i.cut.x)*dpdx(i.p)-dpdx(i.cut.x)*dpdy(i.p);
  if(i.edge<0.0){
   if(ubo.eye.y<${floorY}){discard;}
   return floorShadow(i.p,ubo.power);
  }
- return vec4f(shade(i.p,i.rest,i.n,i.edge,ubo.eye.xyz,ubo.color.xyz,ubo.params,i.coord.xy,i.gap,ubo.power,footprint),1.);
+ return vec4f(shade(i.p,i.rest,i.n,i.edge,ubo.eye.xyz,ubo.color.xyz,ubo.params,i.coord.xy,i.gap,ubo.power,footprint,i.cut,seamTangent),1.);
 }`

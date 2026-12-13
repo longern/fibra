@@ -1,6 +1,7 @@
 import {fittedPanels} from './membrane.js'
+import {cutSleeves,sleeveEdge,sewnEdge} from './sleeve.js'
 // The remaining shell uses damped 3D springs and local tangent-plane contact.
-export function createSolver(vertices,indices,bodyCount,limit){
+export function createSolver(vertices,indices,bodyCount,limit,sleeves=cutSleeves(vertices,indices,limit)){
  const count=vertices.length/13
  const panel=fittedPanels(vertices,indices,limit)
  const floats=n=>new Float32Array(n)
@@ -60,6 +61,13 @@ export function createSolver(vertices,indices,bodyCount,limit){
   const zone=(neck[i]+neck[j])*.5
   takeup[total]=1
   length[total]=pattern
+  if(sleeves.arm[i]&&sleeves.arm[j]){
+   const edge=sleeveEdge(sleeves.cut,i,j,len)
+   if(edge){
+    length[total]=edge[0]
+    takeup[total]=edge[1]
+   }
+  }
   if(zone>0){
    const xx=pos[i*3]+pos[j*3],zz=pos[i*3+2]+pos[j*3+2]-.79
    const hoop=(x*zz-z*xx)**2/Math.max(1e-10,(xx*xx+zz*zz)*len*len)
@@ -79,6 +87,7 @@ export function createSolver(vertices,indices,bodyCount,limit){
   spring(a,c,.32);spring(b,d,.32)
  }
  const initial=pos.slice()
+ const thread=sewnEdge(sleeves.seam,indices,limit,initial,degree)
  let setting,shrink=0
  function advance(tension,type,steps){
   const current=tension+':'+type
@@ -93,6 +102,7 @@ export function createSolver(vertices,indices,bodyCount,limit){
 
   for(let step=0;step<steps;step++){
    force.fill(0)
+   thread.pull(pos,force,shrink,stiffness)
    for(let t=0;t<total;t++){
     const i=edges[t*2],j=edges[t*2+1],a=i*3,b=j*3
     const x=pos[b]-pos[a],y=pos[b+1]-pos[a+1],z=pos[b+2]-pos[a+2]

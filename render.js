@@ -1,6 +1,7 @@
 import {wgsl,vertex,fragment,caster} from './shader.js'
 import {makeLights,shadowSize,layers,floorY,powers,floorSize} from './studio.js'
 import {PerspectiveCamera} from 'three'
+import {cutSleeves} from './sleeve.js'
 const camera=new PerspectiveCamera(24,1,.1,80)
 let canvas=document.querySelector('canvas')
 const size=()=>[canvas.width,canvas.height]
@@ -14,9 +15,10 @@ function data(file,proxy){
   v.set([x,floorY,z,0,1,0,x,floorY,z,0,1,0,-1],(a+k)*13)
  }
  idx.set([a,a+1,a+2,a+1,a+2,a+3],i)
- return [v,idx,idx.length,b,j,new Uint32Array(proxy)]
+ const sleeves=cutSleeves(v.subarray(0,a*13),idx,j)
+ return [v,idx,idx.length,b,j,new Uint32Array(proxy),sleeves]
 }
-async function gpu([vertices,indices,count,,,proxy],lost){
+async function gpu([vertices,indices,count,,,proxy,sleeves],lost){
  const adapter=await navigator.gpu?.requestAdapter()
  if(!adapter)throw Error('WebGPU unavailable')
  const device=await adapter.requestDevice()
@@ -24,12 +26,13 @@ async function gpu([vertices,indices,count,,,proxy],lost){
  const format=navigator.gpu.getPreferredCanvasFormat()
  const shader=device.createShaderModule({code:wgsl})
  const buffers=[{arrayStride:52,attributes:[0,1,2,3,4].map(i=>({shaderLocation:i,offset:i*12,format:i===4?'float32':'float32x3'}))}]
+ const thread={arrayStride:12,attributes:[{shaderLocation:5,offset:0,format:'float32x3'}]}
  // Keep silhouette coverage during motion. The existing resolution and
  // shadow filtering budgets still limit the cost of interactive frames.
  const sampleCount=4
  const [scene,shadowPipeline]=await Promise.all([
   device.createRenderPipelineAsync({
-   layout:'auto',vertex:{module:shader,entryPoint:'vs',buffers},
+   layout:'auto',vertex:{module:shader,entryPoint:'vs',buffers:[...buffers,thread]},
    fragment:{module:shader,entryPoint:'fs',targets:[{format}]},
    multisample:{count:sampleCount},
    depthStencil:{format:'depth24plus',depthWriteEnabled:true,depthCompare:'less'}
@@ -47,6 +50,7 @@ async function gpu([vertices,indices,count,,,proxy],lost){
   return b
  }
  const cast=buffer(proxy,GPUBufferUsage.INDEX)
+ const seam=buffer(sleeves.seam,GPUBufferUsage.VERTEX)
  const lamps=buffer(makeLights(),GPUBufferUsage.UNIFORM)
  const shadows=device.createTexture({format:'depth16unorm',size:[...shadowSize,layers],usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING})
  const maps=Array.from({length:layers},(_,i)=>shadows.createView({dimension:'2d',baseArrayLayer:i,arrayLayerCount:1}))
@@ -91,12 +95,13 @@ async function gpu([vertices,indices,count,,,proxy],lost){
    depthStencilAttachment:{view:depth.createView(),depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'discard'}
   })
   pass.setPipeline(scene)
+  pass.setVertexBuffer(1,seam)
   pass.setBindGroup(0,sceneGroup)
   pass.setVertexBuffer(0,vb);pass.setIndexBuffer(ib,'uint32');pass.drawIndexed(count);pass.end()
   device.queue.submit([cmd.finish()])
  }
 }
-function webgl([vertices,indices,count,,,proxy]){
+function webgl([vertices,indices,count,,,proxy,sleeves]){
  const gl=canvas.getContext('webgl2',{antialias:true,preserveDrawingBuffer:true})
  function compile(vs,fs){
   const program=gl.createProgram()
@@ -120,6 +125,11 @@ function webgl([vertices,indices,count,,,proxy]){
  gl.bindBufferBase(gl.UNIFORM_BUFFER,0,gl.getParameter(gl.UNIFORM_BUFFER_BINDING))
  for(let i=0;i<5;i++){gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,i===4?1:3,gl.FLOAT,false,52,i*12)}
  const model=gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING)
+ const cloth=gl.getParameter(gl.ARRAY_BUFFER_BINDING)
+ gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer())
+ gl.bufferData(gl.ARRAY_BUFFER,sleeves.seam,gl.STATIC_DRAW)
+ gl.enableVertexAttribArray(5);gl.vertexAttribPointer(5,3,gl.FLOAT,false,12,0)
+ gl.bindBuffer(gl.ARRAY_BUFFER,cloth)
  const cast=gl.createBuffer()
  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,cast);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,proxy,gl.STATIC_DRAW)
  const target=gl.TEXTURE_2D_ARRAY,shadows=gl.createTexture(),fbo=gl.createFramebuffer()
@@ -177,7 +187,7 @@ export async function setup(){
  if(loading)canvas.style.visibility="hidden"
  const worker=new Worker(new URL('./worker.js',import.meta.url),{type:'module'})
  const status=document.querySelector('#status')
- worker.postMessage({proxy:mesh[5],mesh:[mesh[0].subarray(0,-52),mesh[1].subarray(0,-6),mesh[3],mesh[4]]})
+ worker.postMessage({proxy:mesh[5],mesh:[mesh[0].subarray(0,-52),mesh[1].subarray(0,-6),mesh[3],mesh[4],mesh[6]]})
  worker.onmessage=({data})=>{
   if(data.id!==id)return
   mesh[0].set(data.buffer)
