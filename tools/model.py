@@ -81,6 +81,7 @@ v[:,1]=1.37+dy*np.cos(a)-dz*np.sin(a)
 v[:,2]=1.34+dy*np.sin(a)+dz*np.cos(a)
 # Small shift of weight and outward rotation of the forward foot.
 # Hip and ankle weights are zero on the hand meshes.
+legX=abs(v[:,0])
 footZ=v[:,2].copy()
 leg=smoothstep((.86-v[:,1])/1.17)*(1-arm)
 left=leg*smoothstep(-v[:,0]/.55)
@@ -98,11 +99,89 @@ turn=.115*smoothstep((v[:,1]-6.58)/.86)
 x,z=v[:,0].copy(),v[:,2]-.66
 v[:,0]=np.cos(turn)*x+np.sin(turn)*z
 v[:,2]=.66+np.cos(turn)*z-np.sin(turn)*x
-v=np.column_stack([v,arm,footZ])
+v=np.column_stack([v,arm,footZ,legX])
 for _ in range(2):v,f=subdiv(v,f)
 arm=v[:,3].copy()
 footZ=v[:,4].copy()
+legX=v[:,5].copy()
 v=v[:,:3].copy()
+
+# Shape the body inside the suit, before building the contact envelope.
+# The sculpt is for this relaxed pose. Dimensions are in decimetres.
+def upper_body(v,arm):
+ x,y,z=v.T.copy()
+ X=abs(x)
+ # Carry the sleeve out slightly from the ribs to make room for the
+ # triceps and latissimus. Leave the wrists and fingers in place.
+ sleeve=arm*smoothstep((y-1.9)/1.7)
+ reach=.095*sleeve*gauss((y-4.82)/1.71)
+ # Deltoid wraps from the clavicle and scapular spine over the humerus.
+ # The front and rear heads converge lower down on the lateral arm.
+ cap=gauss((y-5.93+.15*(X-2.31))/.554)*smoothstep((X-1.70)/.76)
+ front=gauss((X-2.04+.39*(y-6.02))/.385)*gauss((y-5.94)/.55)
+ rear=gauss((X-1.99+.48*(y-6.14))/.49)*gauss((y-6.04)/.55)
+ v[:,0]+=np.sign(x)*(reach+.198*cap)
+ v[:,1]+=.042*gauss((X-1.97)/.45)*gauss((y-6.52)/.32)
+ v[:,2]+=.179*front*smoothstep((z-.36)/.50)-.158*rear*smoothstep((.38-z)/.50)
+
+ # Taper the upper arm into the elbow, then widen over the radial
+ # extensors. The long head of the triceps extends higher than the biceps.
+ u=X-(2.18-.164*(y-4.75))
+ w=z-(.408-.094*(y-4.75))
+ biceps=gauss((y-4.77-.17*u)/.52)
+ triceps=gauss((y-4.92+.24*u)/.66)
+ v[:,2]+=sleeve*w*(.23*biceps*smoothstep((w+.15)/.55)+.265*triceps*smoothstep((.22-w)/.55))
+ v[:,0]+=np.sign(x)*sleeve*u*(.131*triceps+.046*biceps)
+ forearm=sleeve*gauss((y-3.32)/.68)
+ v[:,0]+=np.sign(x)*.104*forearm*(X-2.36)
+ v[:,2]+=.085*forearm*(z-.70+.21*(y-3.30))
+
+ # Keep a continuous sloping line from the neck to the shoulder and
+ # build upper chest depth over the ribs. No grooves are cut in the suit.
+ torso=(1-arm)*smoothstep((y-3.12)/1.32)*smoothstep((6.83-y)/.41)
+ lat=gauss((y-4.91)/.86)*smoothstep((X-.60)/.94)
+ v[:,0]+=np.sign(x)*.084*lat*torso
+ v[:,2]-=torso*smoothstep((.42-z)/.68)*(.108*lat+.079*gauss((X-.63)/.75)*gauss((y-5.80)/1.05))
+ pec=gauss(((X-.71)/.83)**2)*gauss((y-5.33-.23*X)/.75)
+ clavicle=gauss((y-6.16-.16*X)/.137)*gauss((X-.83)/.67)
+ v[:,2]+=(.129*pec+.038*clavicle)*smoothstep((z-.54)/.68)*torso
+
+def lower_body(v,arm,legX,legZ):
+ # Work in the unrotated leg frame so both patellae follow their
+ # respective knees through the stride and the different foot angles.
+ x,y,z=v.T.copy()
+ h=y+2.16
+ u=legX-(1.36-.158*h+.10*smoothstep((.32-h)/1.21))
+ w=legZ-(.18+.39*smoothstep((h+1.04)/2.49))
+ leg=(1-arm)*smoothstep((.85-y)/.77)*smoothstep((y+5.31)/1.10)
+ front=leg*smoothstep((w-.04)/.40)
+ back=leg*smoothstep((.07-w)/.48)
+ # The medial vastus ends lower and closer to the patella than the
+ # lateral sweep. The central tendon has much less volume at the knee.
+ inner=gauss((h-.745)/.47)*gauss((u+.355+.12*(h-.74))/.285)
+ outer=gauss((h-1.48)/.945)*gauss((u-.535)/.39)
+ rectus=gauss((h-1.79)/.98)*gauss((u-.045)/.53)
+ v[:,0]+=np.sign(x)*leg*(.082*outer-.068*inner)*smoothstep((w+.48)/.63)
+ v[:,2]+=front*(.102*inner+.074*outer+.116*rectus)
+ v[:,2]-=back*.066*gauss((h-1.66)/1.15)
+
+ # Broad, slightly tapered patella, flanked by the two condyles.
+ # Blend into the tibial tuberosity below the joint line.
+ kneecap=gauss((u-.012)/(.231+.034*np.tanh(4*h)))*gauss((h-.107)/.264)
+ tibia=gauss((u-.046)/.18)*gauss((h+.39)/.255)
+ condyles=gauss((h-.056+.11*u)/.259)*gauss((w-.085)/.385)
+ v[:,2]+=front*(.104*kneecap+.029*tibia)
+ v[:,0]+=np.sign(x)*leg*.057*u*condyles
+ # The inner head of the calf runs further down the leg. Preserve
+ # the flatter anterior face of the tibia and the narrow Achilles.
+ medial=gauss((h+1.39)/.80)*gauss((u+.30)/.37)
+ lateral=gauss((h+1.03)/.67)*gauss((u-.31)/.38)
+ v[:,2]-=back*(.112*medial+.081*lateral)
+ v[:,0]+=np.sign(x)*leg*(.041*lateral-.053*medial)*smoothstep((.40-w)/.52)
+ v[:,2]+=.037*front*gauss((h+1.20)/1.07)*gauss((u-.29)/.28)
+
+upper_body(v,arm)
+lower_body(v,arm,legX,footZ)
 x,y,z=v.T.copy();X=abs(x)
 front=smoothstep((z-.4)/.58)
 pec=gauss(((X-.72)/.91)**2)*gauss(((y-4.99-.17*X)/.73)**2)

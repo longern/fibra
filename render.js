@@ -171,7 +171,7 @@ function webgl([vertices,indices,count,,,proxy]){
 }
 export async function setup(){
  const mesh=data(...await Promise.all(['form','caster'].map(async name=>{
-  const response=await fetch('./'+name+'.bin?v=8')
+  const response=await fetch('./'+name+'.bin?v=9')
   if(!response.ok)throw Error('Mesh unavailable: '+name)
   return response.arrayBuffer()
  })))

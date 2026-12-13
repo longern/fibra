@@ -61,9 +61,39 @@ function checkHips(mesh,offset){
   }
  }
 }
+// Measure the silhouette on horizontal edge intersections. These bounds
+// describe this pose and scale, not universal anthropometric limits.
+function checkLimbs(mesh,offset){
+ const levels=[5.86,5.30,4.65,-1.70,-2.05,-2.40]
+ const sections=[levels.map(()=>-Infinity),levels.map(()=>-Infinity)]
+ for(let i=0;i<bodyIndices;i+=3){
+  for(let k=0;k<3;k++){
+   const a=indices[i+k]*13+offset,b=indices[i+(k+1)%3]*13+offset
+   const y=mesh[a+1],end=mesh[b+1]
+   if(end<=y||y>5.86||end< -2.4||(y> -1.7&&end<4.65))continue
+   for(let n=0;n<levels.length;n++){
+    const level=levels[n]
+    if(level<y||level>=end)continue
+    const t=(level-y)/(end-y)
+    const x=mesh[a]+t*(mesh[b]-mesh[a])
+    const profile=sections[x>0?1:0]
+    const bound=level>0?Math.abs(x):mesh[a+2]+t*(mesh[b+2]-mesh[a+2])
+    profile[n]=Math.max(profile[n],bound)
+   }
+  }
+ }
+ for(const [cap,insertion,arm,above,knee,below] of sections){
+  const relief=100*(knee-(above+below)/2)
+  assert(relief>5&&relief<12,'knee profile flattened or spiked')
+  assert(cap-insertion>.012&&cap-insertion<.10,'deltoid taper lost or exaggerated')
+  assert(arm-insertion>.02&&arm-insertion<.12,'abrupt upper arm transition')
+ }
+}
+checkLimbs(vertices,0)
 checkHips(vertices,0)
 checkCrossings(vertices,indices,bodyIndices,0)
 function checkSurface(fitted){
+ checkLimbs(fitted,6)
  checkHips(fitted,6)
  checkCrossings(fitted,indices,bodyIndices,6)
  for(const side of [-1,1]){
