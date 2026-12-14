@@ -1,6 +1,7 @@
 import {setup} from './render.js'
 import {initWorkspace} from './workspace.js'
 import {textiles} from './textiles.js'
+import {colors,defaultColor} from './palette.js'
 const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)]
 const paths={
  cube:'M12 2 3 7v10l9 5 9-5V7L12 2ZM3 7l9 5 9-5M12 12v10',
@@ -19,7 +20,6 @@ const paths={
  spin:'M10 17c-5-.5-8-2.5-8-5 0-3 4-5 10-5s10 2 10 5c0 2-2 4-5 4.5M7 13l4 4-4 3'
 }
 all('[data-icon]').forEach(el=>el.innerHTML='<svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[el.dataset.icon]+'"/></svg>')
-const colors=[['鸢尾蓝','#505bc7'],['曜石黑','#202229'],['银灰','#9096a0'],['珍珠白','#ebeced'],['烈焰红','#cf263d'],['松石绿','#078077'],['紫罗兰','#804ac8']]
 const views=[[0,.73,.45,1,.16,.022],[0,4.6,.42,2.75,.16,.02],[2.13,.82,1.57,6,.84,.16],[1.89,-6.23,.84,7.8,.55,.62]]
 const state={studio:0}
 let draw,part=0,spin=false,frame
@@ -55,9 +55,12 @@ function setFabric(i){
   slider.oninput()
  }
 }
-function setColor(i,name,c){
+function setColor(i){
+ const custom=$('#colors input')
+ const [name,c]=colors[i]??[custom.value.toUpperCase(),custom.value]
  $('#chip').style.backgroundColor=c
- select('#colors>*',i)
+ select('#colors button',i)
+ custom.parentElement.classList.toggle('active',i===-1)
  $('#colorname').textContent=name
  state.color=c.slice(1).match(/../g).map(h=>parseInt(h,16)/255)
  render()
@@ -67,10 +70,16 @@ textiles.forEach(({name},i)=>{
  b.onclick=()=>{setFabric(i);render()};$('#fabrics').append(b)
 })
 colors.forEach(([name,c],i)=>{
- const b=document.createElement('button');b.title=name;b.style.background=c;b.onclick=()=>setColor(i,name,c);$('#colors').append(b)
+ const b=document.createElement('button')
+ b.title=name;b.setAttribute('aria-label',name)
+ b.style.setProperty('--swatch',c)
+ const [r,g,blue]=c.slice(1).match(/../g).map(h=>parseInt(h,16))
+ if(.299*r+.587*g+.114*blue>145)b.style.setProperty('--check','#191c23')
+ b.onclick=()=>setColor(i)
+ $('#colors').append(b)
 })
-$('#colors').insertAdjacentHTML('beforeend','<span><input aria-label="自定义颜色" type="color" value="#505bc7"></span>')
-$('#colors input').oninput=e=>setColor(7,e.target.value.toUpperCase(),e.target.value)
+$('#colors').insertAdjacentHTML('beforeend','<span title="自定义颜色"><input aria-label="自定义颜色" type="color"></span>')
+$('#colors input').oninput=()=>setColor(-1)
 all('.parts button').forEach((b,i)=>b.onclick=()=>setPart(i))
 all('.view').forEach((b,i)=>b.onclick=()=>{stop();select('.view',i);state.angle=i*Math.PI/2;state.tilt=part===3?.49:.02;render()})
 function stop(){const wasSpinning=spin;spin=false;cancelAnimationFrame(frame);$('#spin').classList.remove('active');$('#spin').setAttribute('aria-pressed','false');if(wasSpinning)render()}
@@ -88,7 +97,10 @@ function setStudio(i){
  select('.lighting button',i)
 }
 all('.lighting button').forEach((b,i)=>b.onclick=()=>{setStudio(i);render()})
-$('#reset').onclick=()=>{setStudio(0);if(state.gaps)$("#gap").click();setFabric(0);setColor(0,...colors[0])}
+$('#reset').onclick=()=>{
+ setStudio(0);if(state.gaps)$("#gap").click()
+ setFabric(0);$('#colors input').value=defaultColor[1];setColor(colors.indexOf(defaultColor))
+}
 $('#reset').click();setPart(0)
 $('#home').onclick=()=>setPart(part)
 const stage=$('#stage')

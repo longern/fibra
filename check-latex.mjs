@@ -1,11 +1,12 @@
 // Independent reference: integrate over outgoing directions, not the
 // half-vector slopes used to generate latex-fit.js. All values linear.
 import assert from 'node:assert/strict'
-import {readFileSync,writeFileSync} from 'node:fs'
+import {writeFileSync} from 'node:fs'
 import {chromium} from 'playwright-core'
 import {wgsl} from './shader.js'
 import {f0,alpha} from './latex-fit.js'
 import {textiles} from './textiles.js'
+import {colors} from './palette.js'
 const {sin,cos,sqrt,PI}=Math
 
 // Composite Gauss-Legendre quadrature. Focus nodes around the mirror
@@ -137,9 +138,7 @@ async function runGPU(values){
  }finally{await browser.close()}
 }
 
-const palette=[...readFileSync('main.js','utf8').matchAll(/\['([^']+)','#([0-9a-f]{6})'\]/g)]
- .map(([,name,hex])=>[name,hex])
-assert.equal(palette.length,7)
+const palette=colors.map(([name,hex])=>[name,hex.slice(1)])
 palette.push(['白炉','ffffff'],['黑底','000000'])
 const preset=textiles[4].gloss/100
 const glosses=[0,.25,.5,.75,(alpha[2]-alpha[1])/(alpha[2]-alpha[0]),.9,preset,1]

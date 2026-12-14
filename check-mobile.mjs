@@ -2,6 +2,7 @@
 // Rendered image quality is checked separately in the production build.
 import assert from 'node:assert/strict'
 import {chromium} from 'playwright-core'
+import {colors,defaultColor} from './palette.js'
 
 const browser=await chromium.launch({executablePath:process.env.CHROMIUM||'/usr/bin/chromium'})
 try{
@@ -12,7 +13,7 @@ try{
   const file=new URL(route.request().url()).pathname.slice(1)||'index.html'
   if(file==='render.js')return route.fulfill({contentType:'text/javascript',
    body:'export async function setup(){return view=>{window.view=view}}'})
-  if(['index.html','style.css','main.js','workspace.js','textiles.js'].includes(file))
+  if(['index.html','style.css','main.js','workspace.js','textiles.js','palette.js'].includes(file))
    return route.fulfill({path:file})
   return route.fulfill({status:204})
  })
@@ -23,7 +24,7 @@ try{
  const controls=page.locator('#dock button')
  const box=()=>page.locator('canvas').boundingBox()
  const open=panel=>page.tap('[aria-controls="'+panel+'"]')
- for(const [width,height] of [[320,568],[375,667],[430,932],[844,390],[667,375],[390,844]]){
+ for(const [width,height] of [[320,568],[360,640],[375,667],[430,932],[844,390],[667,375],[390,844]]){
   await page.setViewportSize({width,height})
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
   const closed=await box()
@@ -37,12 +38,39 @@ try{
    assert(await page.evaluate(()=>document.documentElement.scrollWidth===innerWidth&&
     document.documentElement.scrollHeight===innerHeight&&
     document.querySelector('#sheet').scrollWidth<=document.querySelector('#sheet').clientWidth))
+   if(await tab.getAttribute('aria-controls')==='tint'){
+    const cells=await page.locator('#colors > *').evaluateAll(nodes=>nodes.map(node=>{
+     const {x,y,width,height}=node.getBoundingClientRect()
+     return {x,y,width,height}
+    }))
+    assert.equal(cells.length,16)
+    assert.equal(new Set(cells.map(c=>c.y)).size,width>height&&width<=760?4:2)
+    assert(cells.every(c=>c.width>=36&&c.height>=44&&c.x>=panel.x&&
+     c.x+c.width<=panel.x+panel.width+.1&&c.y+c.height<=panel.y+panel.height+.1))
+   }
   }
   await page.tap('#collapse')
   assert.deepEqual(await box(),closed)
   console.log(width,height,closed.width,closed.height)
  }
+ await open('tint')
+ assert.equal(await page.locator('#colorname').textContent(),'鸢尾蓝')
+ for(const [name,hex] of colors){
+  await page.getByRole('button',{name,exact:true}).tap()
+  assert.equal(await page.locator('#colors [aria-pressed=true]').getAttribute('title'),name)
+  assert.equal(await page.locator('#colorname').textContent(),name)
+  assert.deepEqual(await page.evaluate(()=>view.color),hex.slice(1).match(/../g).map(h=>parseInt(h,16)/255))
+ }
+ await page.fill('#colors input','#375ead')
+ assert.equal(await page.locator('#colorname').textContent(),'#375EAD')
+ assert.equal(await page.locator('#colors .active').count(),1)
+ assert.equal(await page.locator('#colors span.active').count(),1)
+ assert.deepEqual(await page.evaluate(()=>view.color),[55/255,94/255,173/255])
  await open('material')
+ await page.tap('#reset')
+ assert.equal(await page.locator('#colorname').textContent(),defaultColor[0])
+ assert.equal(await page.locator('#colors input').inputValue(),defaultColor[1])
+ assert.equal(await page.locator('#colors span.active').count(),0)
  await page.getByRole('button',{name:'亮油乳胶'}).tap()
  assert.deepEqual(await page.evaluate(()=>[view.type,view.gloss,view.tension]),[4,.96,.67])
  await open('surface')
@@ -51,7 +79,7 @@ try{
  await open('material')
  await page.locator('#fabrics button').nth(1).tap()
  await open('tint')
- await page.locator('#colors button').nth(4).tap()
+ await page.getByRole('button',{name:'亮银'}).tap()
  await open('surface')
  await page.fill('#tension','75')
  await open('studio')
@@ -110,6 +138,8 @@ try{
  await page.locator('#stage .parts').waitFor()
  assert.equal(await page.locator('#dock').isVisible(),false)
  assert.equal(await page.locator('aside .panel:visible').count(),4)
+ assert.equal(await page.locator('#colors .active').getAttribute('title'),'亮银')
+ assert.equal(await page.locator('#colors>*').evaluateAll(nodes=>new Set(nodes.map(n=>n.offsetTop)).size),2)
  assert.equal(await page.locator('nav #spin,.zoom #home').count(),2)
  assert.deepEqual(errors,[])
  console.log('Panel, gesture, fallback fullscreen and desktop checks passed')
