@@ -81,7 +81,7 @@ vec3 probeRadiance(vec3 dir,float lod){
 }
 // Estimate the reflection on the second patch of rubber. The distance
 // field is coarser than the render mesh, so use a broader specular lobe.
-vec3 secondBounce(vec3 uv,vec3 r,vec3 dye,float room){
+vec3 secondBounce(vec3 uv,vec3 r,vec3 dye,float room,vec3 weights){
  vec3 stepSize=vec3(1.0)/vec3(${dimensions.map(number)});
  vec3 dx=vec3(stepSize.x,0.0,0.0);
  vec3 dy=vec3(0.0,stepSize.y,0.0);
@@ -93,10 +93,14 @@ vec3 secondBounce(vec3 uv,vec3 r,vec3 dye,float room){
  vec3 ray=reflect(r,normal);
  // A 1 cm field cannot resolve a second sharp image of a softbox.
  // Filter its footprint independently and bound unresolved hot spots.
- float f=.034+.045*pow(1.0-clamp(-dot(normal,r),0.0,1.0),4.0);
  vec3 light=probeRadiance(ray,5.5);
- vec3 bounce=f*light/(vec3(.75)+light);
- return room*(2.9*dye+vec3(.105)+5.7*bounce);
+ float fill=2.9*room;
+ vec3 incident=vec3(fill)+5.7*room*light/(vec3(.75)+light);
+ // At 1 cm resolution the cone cannot resolve grazing normals.
+ // Use the cosine-weighted mean of the same BRDF for this hit.
+ vec3 outgoing=latexMean();
+ return latexDiffuse(weights,outgoing,dye,0.0,fill)
+       +latexSpecular(weights,outgoing,incident,incident);
 }
 vec3 coatReflection(vec3 p,vec3 r,float spread,vec4 visibility,vec4 power,float ao){
  float irradiance=0.0;

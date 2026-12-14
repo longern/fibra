@@ -2,6 +2,8 @@ import {cell,origin,scale,textureWidth,margin,pitch} from './pores.js'
 import {samplesPerBox,layers,floorY,floorExtent} from './studio.js'
 import {widths,curve,hipY,hipZ} from './pattern.js'
 import {coating} from './coating.js'
+import {latex} from './latex.js'
+import {alpha} from './latex-fit.js'
 const seamWidths=curve(widths).map(([y,change])=>
  '  panelWidth+='+change.toFixed(7)+'*roundedCut(row - '+y.toFixed(4)+');'
 ).join('\n')
@@ -31,6 +33,7 @@ float ggx(vec3 v,vec3 l,vec3 n,vec3 t,vec3 b,float ax,float ay,float nv,float nl
  return distribution*.5/max(.0001,nl*length(sv)+nv*length(sl));
 }
 float roomFill(vec4 power){return dot(power,vec4(.035,.032,.044,.039));}
+${latex}
 ${coating}
 // Differentiate band-limited value noise in the sheet's own coordinates.
 // The gradient changes the reflected direction, not the dye. Each corner
@@ -73,7 +76,12 @@ vec4 illuminate(vec3 p,vec3 n,vec3 v,vec3 warp,vec3 albedo,vec3 f0,float ax,floa
  float backingLight=0.0;
  float yarnDepth=.006+min(.012,gap);
  vec3 specular=vec3(0.0);
- float directional=0.0;
+ vec3 lobeWeights=vec3(0.0);
+ if(polish>=0.0){
+  // Prefilter width in reflected direction space is twice GGX alpha.
+  float width=length(vec2(ax,.315*normalSpread));
+  lobeWeights=latexWeights(width);
+ }
  vec3 reflected=reflect(-v,n);
  vec4 visible=vec4(0.0);
  vec4 weights=vec4(0.0);
@@ -93,14 +101,18 @@ vec4 illuminate(vec3 p,vec3 n,vec3 v,vec3 warp,vec3 albedo,vec3 f0,float ax,floa
     visibility=.25*(shadow(p+u,n,nl,i)+shadow(p-u,n,nl,i)
                   +shadow(p+.68*w,n,nl,i)+shadow(p-.68*w,n,nl,i));
    }
-   direct+=irradiance*visibility;
    if(polish>=0.0){
+    direct+=irradiance*visibility*latexEntry(lobeWeights,nl);
     // Reuse visibility near the reflected ray on each light panel.
     float distance2=.035+max(0.0,1.0-dot(l,reflected));
     float weight=nl/(distance2*distance2);
     visible[i/${samplesPerBox}]+=weight*visibility;
     weights[i/${samplesPerBox}]+=weight;
+    // The film integrates the entire panel below. Adding another
+    // point-sampled specular term here would count the panel twice.
+    continue;
    }
+   direct+=irradiance*visibility;
    if(aperture>0.0){
     vec3 ray=lamps[i].origin.xyz-bodyPos;
     float d2=dot(ray,ray);
@@ -116,47 +128,30 @@ vec4 illuminate(vec3 p,vec3 n,vec3 v,vec3 warp,vec3 albedo,vec3 f0,float ax,floa
    vec3 fresnel=f0+(vec3(1.0)-f0)*pow(max(0.0,1.0-vh),5.0);
    float response=irradiance*visibility*ggx(v,l,n,t,b,ax,ay,nv,nl);
    specular+=fresnel*response;
-   if(polish>=0.0){directional+=response;}
   }
  }
  // Uniform diffuse room fill, tied to the power of the lights. Ambient
  // occlusion only affects indirect light, never a visible softbox.
  float room=roomFill(power);
- vec3 diffuse=albedo*(vec3(1.0)-f0)*.91*(direct/3.14159265+room*ao);
- vec3 radiance=diffuse+specular;
+ vec3 radiance=vec3(0.0);
  if(polish>=0.0){
-  // Oil/air IOR ~1.45. Pigment affects the body, not the white reflection.
-  // Split the reflected energy between a smooth film and broader rubber.
-  float smoothness=polish*polish;
-  float spread=.021+.28*(1.0-polish)*(1.0-polish);
-  spread=length(vec2(spread,.63*normalSpread));
-  vec4 transmission=visible/max(weights,vec4(.0001));
-  vec3 film=coatReflection(p,reflected,spread,transmission,power,ao);
-  // The pigmented substrate returns a less focused image of the same
-  // incident field. Its angular variance adds to the oil film variance.
-  vec3 substrate=coatReflection(p,reflected,length(vec2(spread,.086)),transmission,power,ao);
-  vec4 hit=nearbySurface(p,n,reflected,spread);
+  vec3 outgoing=latexEnergy(clamp(dot(n,v),0.0,1.0));
+  vec4 visibility=visible/max(weights,vec4(.0001));
+  float outerSpread=${2*alpha[0]};
+  if(lobeWeights.z>0.0){outerSpread=${2*alpha[2]};}
+  vec3 outer=coatReflection(p,reflected,outerSpread,visibility,power,ao);
+  vec3 middle=coatReflection(p,reflected,${2*alpha[1]},visibility,power,ao);
+  vec4 hit=nearbySurface(p,n,reflected,2.0*dot(lobeWeights,vec3(${alpha})));
   if(hit.w>.001){
-   vec3 bounce=secondBounce(hit.xyz,reflected,albedo,room);
-   film=mix(film,bounce,.94*hit.w);
-   substrate=mix(substrate,bounce,.94*hit.w);
+   vec3 bounce=secondBounce(hit.xyz,reflected,albedo,room,lobeWeights);
+   outer=mix(outer,bounce,.94*hit.w);
+   middle=mix(middle,bounce,.94*hit.w);
   }
-  float fresnel=f0.x+(1.0-f0.x)*pow(clamp(1.0-nv,0.0,1.0),5.0);
-  // Under the clear film the pigment scatters some light directionally.
-  // Divide the original diffuse budget between the two paths. Preserve
-  // the RGB absorption of the sheet and leave the oil highlights neutral.
-  float share=.18+.78*smoothness;
-  float peak=max(albedo.x,max(albedo.y,albedo.z));
-  // Little return survives in absorbing sheets. In high-albedo sheets
-  // multiple scattering washes out directionality. Use scalar weights
-  // so the underlying pigment retains its original channel ratios.
-  float absorption=1.0-dot(albedo,vec3(1.0/3.0));
-  float single=(1.0-exp(-8.0*peak))*absorption;
-  float bodyWeight=(.23+.34*polish)*single;
-  vec3 body=mix(diffuse,albedo*directional,bodyWeight);
-  body=mix(body,albedo*substrate,.14*single*smoothness);
-  body=mix(body,substrate,(.012+.049*single)*smoothness);
-  radiance=body*(1.0-fresnel)+mix(specular,fresnel*film,share);
+  radiance=latexDiffuse(lobeWeights,outgoing,albedo,direct,room*ao)
+          +latexSpecular(lobeWeights,outgoing,middle,outer);
+ }else{
+  vec3 diffuse=albedo*(vec3(1.0)-f0)*.91*(direct/3.14159265+room*ao);
+  radiance=diffuse+specular;
  }
  if(aperture>0.0){
   // Matte skin-toned mannequin under the knit. Light is attenuated
@@ -435,10 +430,9 @@ ${seamWidths}
   vec3 bump=.008*sheet.xyz+.016*fineSkin.xyz;
   n=normalize(n+bump-n*dot(bump,n));
   polish=clamp(gloss*(1.0+.065*sheet.w+.10*fineSkin.w),0.0,1.0);
-  ax=.222+.22*rough;
+  ax=latexWidth(polish);
   ay=ax;
-  f0=vec3(.034);
-  dye=pow(toLinear(base),vec3(1.32))*(1.0-.085*seam);
+  dye=latexPigment(base,seam);
   slope=1.0+.18*seam;
   grain=noise*.0038;
  }
